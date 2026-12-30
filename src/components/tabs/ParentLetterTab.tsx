@@ -1,0 +1,450 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Archive,
+  CheckCircle2,
+  Download,
+  Heart,
+  Mail,
+  Pencil,
+  Printer,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import { findStigmaTerms } from '../../schemas/growthSchemas';
+import {
+  buildCombinedParentLettersHwpx,
+  buildParentLettersZipBundle,
+  buildSingleParentLetterHwpx,
+  triggerBinaryDownload,
+} from '../../services/export/growthHwpxBuilder';
+import { HWPX_MIMETYPE } from '../../services/export/templates/containerXml';
+import { sanitizeFileName } from '../../services/export/templates/xmlUtils';
+import { hydrateStudentNameLocally } from '../../services/privacy/learnerAnonymizer';
+import type {
+  GrowthReportPackage,
+  LearnerProfile,
+  ParentLetterDraft,
+  ProgramConfig,
+} from '../../types/growthLog';
+
+interface ParentLetterTabProps {
+  reportPackage: GrowthReportPackage | null;
+  programConfig: ProgramConfig;
+  learners: LearnerProfile[];
+  showRealNames: boolean;
+  isGenerating: boolean;
+  onUpdateLetter: (learnerCode: string, next: ParentLetterDraft) => void;
+  onGenerateWithGemini: () => void;
+  onGenerateOfflineDraft: () => void;
+}
+
+export function ParentLetterTab({
+  reportPackage,
+  programConfig,
+  learners,
+  showRealNames,
+  isGenerating,
+  onUpdateLetter,
+  onGenerateWithGemini,
+  onGenerateOfflineDraft,
+}: ParentLetterTabProps) {
+  const [activeCode, setActiveCode] = useState<string>('');
+  const [isEditing, setIsEditing] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (reportPackage?.parentLetters.length && !activeCode) {
+      setActiveCode(reportPackage.parentLetters[0].learnerCode);
+    }
+  }, [activeCode, reportPackage]);
+
+  const learnerByCode = useMemo(
+    () => new Map(learners.map((l) => [l.code, l])),
+    [learners],
+  );
+
+  const statByCode = useMemo(
+    () =>
+      new Map(
+        (reportPackage?.verifiedStats.learnerStats ?? []).map((s) => [s.learnerCode, s]),
+      ),
+    [reportPackage],
+  );
+
+  if (!reportPackage || reportPackage.parentLetters.length === 0) {
+    return (
+      <section className="rounded-2xl border border-dashed border-[#B7C9C0] bg-white px-6 py-14 text-center shadow-xs">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-50 text-amber-700">
+          <Mail className="h-6 w-6" />
+        </div>
+        <h3 className="mt-4 text-lg font-bold text-[#17211D]">
+          학부모용 개별 성장 편지가 아직 생성되지 않았습니다
+        </h3>
+        <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-[#4A5A53]">
+          낙인적 표현 없이 매주 관찰된 작은 성취 순간과 가정 내 5분 격려 팁을 담아, 브라우저 로컬에서만 학생 실명을 결합해 개별 <code>.hwpx</code>로 출력합니다.
+        </p>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            disabled={isGenerating}
+            onClick={onGenerateWithGemini}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
+          >
+            <Sparkles className="h-4 w-4" />
+            Gemini 3.5 Flash-Lite로 성장 편지 생성
+          </button>
+          <button
+            type="button"
+            disabled={isGenerating}
+            onClick={onGenerateOfflineDraft}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#0F766E] bg-white px-5 py-2.5 text-sm font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
+          >
+            오프라인 초안 즉시 완성
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const activeLetter =
+    reportPackage.parentLetters.find((l) => l.learnerCode === activeCode) ??
+    reportPackage.parentLetters[0];
+  const activeLearner = learnerByCode.get(activeLetter.learnerCode);
+  const activeStat = statByCode.get(activeLetter.learnerCode);
+
+  const localDisplayName = activeLearner?.realName || activeLetter.learnerCode;
+  const hydrate = (text: string) =>
+    hydrateStudentNameLocally(text, showRealNames ? localDisplayName : activeLetter.learnerCode);
+
+  const combinedTextForStigmaCheck = [
+    activeLetter.greeting,
+    activeLetter.openingMessage,
+    ...activeLetter.observedMoments,
+    activeLetter.semesterProgressSummary,
+    activeLetter.homeEncouragementTip,
+    activeLetter.closingMessage,
+  ].join(' ');
+  const stigmaHits = findStigmaTerms(combinedTextForStigmaCheck);
+
+  const handleDownloadSingle = async () => {
+    if (!activeLearner) return;
+    setBusyAction('single');
+    try {
+      const bytes = await buildSingleParentLetterHwpx({
+        letter: activeLetter,
+        learner: activeLearner,
+        stat: activeStat,
+        programConfig,
+        dateStamp: reportPackage.generatedAt.slice(0, 10),
+      });
+      const fileName = `${sanitizeFileName(activeLearner.realName)}_학부모_성장편지.hwpx`;
+      triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadCombined = async () => {
+    setBusyAction('combined');
+    try {
+      const bytes = await buildCombinedParentLettersHwpx(reportPackage, learners, programConfig);
+      triggerBinaryDownload(
+        bytes,
+        `학부모용_개별_성장편지_모음_${reportPackage.generatedAt.slice(0, 10)}.hwpx`,
+        HWPX_MIMETYPE,
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    setBusyAction('zip');
+    try {
+      const bytes = await buildParentLettersZipBundle(reportPackage, learners, programConfig);
+      triggerBinaryDownload(
+        bytes,
+        `학부모_개별_성장편지_일괄_${reportPackage.generatedAt.slice(0, 10)}.zip`,
+        'application/zip',
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* 상단 툴바 */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCE5E0] bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border ${
+              stigmaHits.length === 0
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-rose-200 bg-rose-50 text-rose-900'
+            }`}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {stigmaHits.length === 0
+              ? '강점 중심 화법 · 낙인 표현 0건 검증 통과'
+              : `주의 표현 감지: ${stigmaHits.join(', ')}`}
+          </span>
+          <span className="inline-flex items-center gap-1 text-xs text-[#4A5A53]">
+            <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E]" />
+            실명 결합은 .hwpx 출력 시 로컬에서만 실행
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsEditing((prev) => !prev)}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            {isEditing ? '편집 완료' : '편지 문구 편집'}
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== null || !activeLearner}
+            onClick={handleDownloadSingle}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#0F766E] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            현재 학생 .hwpx
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={handleDownloadCombined}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            전체 모음 .hwpx
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={handleDownloadZip}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
+          >
+            <Archive className="h-3.5 w-3.5" />
+            {busyAction === 'zip' ? 'ZIP 생성 중...' : '개별 편지 일괄 ZIP'}
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            인쇄
+          </button>
+        </div>
+      </div>
+
+      {/* 학생 선택 칩 바 */}
+      <div className="no-print flex flex-wrap gap-2">
+        {reportPackage.parentLetters.map((letter) => {
+          const learner = learnerByCode.get(letter.learnerCode);
+          const isSelected = letter.learnerCode === activeLetter.learnerCode;
+          return (
+            <button
+              key={letter.learnerCode}
+              type="button"
+              onClick={() => setActiveCode(letter.learnerCode)}
+              className={`min-h-10 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                isSelected
+                  ? 'border-[#0F766E] bg-[#0F766E] text-white shadow-xs'
+                  : 'border-[#DCE5E0] bg-white text-[#354A42] hover:bg-[#F3F8F5]'
+              }`}
+            >
+              {showRealNames && learner
+                ? `${learner.realName} (${learner.code})`
+                : `${letter.learnerCode}${learner ? ` · ${learner.primaryDomain}` : ''}`}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 따뜻한 학부모 성장 편지 A4 카드 */}
+      <article className="a4-sheet mx-auto max-w-3xl rounded-2xl border border-[#E5DEC9] bg-[#FFFEFA] p-8 shadow-sm sm:p-10">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE3CE] pb-4">
+          <div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100/80 px-3 py-0.5 text-xs font-bold text-amber-900">
+              <Heart className="h-3.5 w-3.5" />
+              {programConfig.semester} 기초학력 성장 편지
+            </span>
+            <h2 className="mt-2 text-xl font-bold text-[#1C2A24]">
+              {showRealNames && activeLearner
+                ? `${activeLearner.gradeClass ? `${activeLearner.gradeClass} ` : ''}${activeLearner.realName} 학생 가정통신`
+                : `${activeLetter.learnerCode} 학생 가정통신 (.hwpx 출력 시 실명 자동 결합)`}
+            </h2>
+          </div>
+          <div className="text-right text-xs text-[#5A6760]">
+            <div className="font-semibold text-[#1C2A24]">{programConfig.schoolName}</div>
+            <div>{programConfig.programName}</div>
+          </div>
+        </div>
+
+        {/* 한 학기 참여 요약 미니 배지 */}
+        {activeStat && (
+          <div className="mt-5 grid grid-cols-3 gap-2.5 rounded-xl border border-[#E7E3D5] bg-[#FBF8EE] p-3.5 text-center">
+            <div>
+              <div className="text-[11px] font-medium text-[#6B6350]">중점 성장 영역</div>
+              <div className="mt-0.5 text-sm font-bold text-[#1C2A24]">
+                {activeStat.primaryDomain}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-[#6B6350]">한 학기 참여</div>
+              <div className="tabular-nums mt-0.5 text-sm font-bold text-[#0F766E]">
+                {activeStat.attendedSessions + activeStat.lateSessions}회 (출석률{' '}
+                {activeStat.attendanceRate}%)
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-[#6B6350]">진단 성장 추이</div>
+              <div className="tabular-nums mt-0.5 text-sm font-bold text-emerald-700">
+                {activeStat.preScore !== null && activeStat.postScore !== null
+                  ? `${activeStat.preScore}점 → ${activeStat.postScore}점`
+                  : '꾸준한 성장'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isEditing ? (
+          <div className="mt-6 space-y-4">
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              편집 시 학생 실명 자리는 <code>{'{{STUDENT_NAME}}'}</code>으로 유지하시면 `.hwpx` 출력 시 자동으로 실명이 안전하게 결합됩니다.
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-[#354A42]">인사말</label>
+              <input
+                type="text"
+                value={activeLetter.greeting}
+                onChange={(e) =>
+                  onUpdateLetter(activeLetter.learnerCode, {
+                    ...activeLetter,
+                    greeting: e.target.value,
+                  })
+                }
+                className="mt-1 min-h-11 w-full rounded-lg border border-[#C6D4CD] bg-white px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#354A42]">도입 인사</label>
+              <textarea
+                rows={3}
+                value={activeLetter.openingMessage}
+                onChange={(e) =>
+                  onUpdateLetter(activeLetter.learnerCode, {
+                    ...activeLetter,
+                    openingMessage: e.target.value,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#C6D4CD] bg-white p-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#354A42]">
+                구체적 성장 순간 (줄바꿈으로 구분)
+              </label>
+              <textarea
+                rows={4}
+                value={activeLetter.observedMoments.join('\n')}
+                onChange={(e) =>
+                  onUpdateLetter(activeLetter.learnerCode, {
+                    ...activeLetter,
+                    observedMoments: e.target.value.split('\n').filter((line) => line.trim()),
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#C6D4CD] bg-white p-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#354A42]">학기 초 대비 자라난 강점</label>
+              <textarea
+                rows={3}
+                value={activeLetter.semesterProgressSummary}
+                onChange={(e) =>
+                  onUpdateLetter(activeLetter.learnerCode, {
+                    ...activeLetter,
+                    semesterProgressSummary: e.target.value,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#C6D4CD] bg-white p-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#354A42]">
+                가정 내 하루 5분 격려 팁
+              </label>
+              <textarea
+                rows={3}
+                value={activeLetter.homeEncouragementTip}
+                onChange={(e) =>
+                  onUpdateLetter(activeLetter.learnerCode, {
+                    ...activeLetter,
+                    homeEncouragementTip: e.target.value,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#C6D4CD] bg-white p-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-[#354A42]">마무리 인사</label>
+              <textarea
+                rows={2}
+                value={activeLetter.closingMessage}
+                onChange={(e) =>
+                  onUpdateLetter(activeLetter.learnerCode, {
+                    ...activeLetter,
+                    closingMessage: e.target.value,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#C6D4CD] bg-white p-3 text-sm"
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="mt-6 space-y-6 text-sm leading-7 text-[#22302A]">
+            <p className="text-base font-bold text-[#0F5132]">{hydrate(activeLetter.greeting)}</p>
+            <p>{hydrate(activeLetter.openingMessage)}</p>
+
+            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-5">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold text-emerald-900">
+                <Sparkles className="h-4 w-4 text-emerald-700" />
+                이번 학기 교실에서 반짝였던 성장 순간
+              </h3>
+              <ul className="mt-3 space-y-2 pl-5 list-disc text-[#1F312A]">
+                {activeLetter.observedMoments.map((moment, idx) => (
+                  <li key={idx}>{hydrate(moment)}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <h3 className="text-sm font-bold text-[#0F766E]">학기 초와 비교해 자라난 강점</h3>
+              <p className="mt-1.5">{hydrate(activeLetter.semesterProgressSummary)}</p>
+            </div>
+
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-5">
+              <h3 className="text-sm font-bold text-amber-900">
+                가정에서 함께해 주시면 좋은 하루 5분 격려 팁
+              </h3>
+              <p className="mt-1.5 text-amber-950">{hydrate(activeLetter.homeEncouragementTip)}</p>
+            </div>
+
+            <p>{hydrate(activeLetter.closingMessage)}</p>
+
+            <footer className="border-t border-[#EAE3CE] pt-4 text-right text-xs font-medium text-[#5A6760]">
+              {reportPackage.generatedAt.slice(0, 10)} · {programConfig.schoolName}{' '}
+              {programConfig.instructorName} 올림
+            </footer>
+          </div>
+        )}
+      </article>
+    </div>
+  );
+}

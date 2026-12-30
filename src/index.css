@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, sans-serif;
+    --surface-canvas: #f6f8f6;
+    --surface-card: #ffffff;
+    --surface-subtle: #eff4f1;
+    --ink-primary: #17211d;
+    --ink-secondary: #4a5a53;
+    --accent-primary: #0f766e;
+    --accent-warm: #b45309;
+    --border-hairline: #dce5e0;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    color: var(--ink-primary);
+    background-color: var(--surface-canvas);
+  }
+
+  /* Native modal dialog scroll containment per Modern Web Guidance */
+  dialog:modal {
+    overscroll-behavior: contain;
+    margin: auto;
+    padding: 0;
+    border: none;
+    background: transparent;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 2rem);
+  }
+
+  dialog::backdrop {
+    background: rgb(15 23 20 / 0.45);
+    backdrop-filter: blur(3px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  /* Accessible focus indicators */
+  :is(button, a, input, textarea, select, [tabindex]):focus-visible {
+    outline: 2.5px solid #0f766e;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tab underline via pseudo-element border (forced-colors safe) */
+[role="tab"] {
+  position: relative;
+}
+
+[role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  border-block-end: 3px solid #0f766e;
+  border-radius: 2px 2px 0 0;
+}
+
+/* Responsive table wrapper with container query & sticky headers */
+.growth-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.growth-table-wrapper table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+
+.growth-table-wrapper thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+/* A4 print styling for Official Report & Parent Letters */
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .a4-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    page-break-after: always;
+  }
+}

@@ -1,0 +1,393 @@
+import { useState } from 'react';
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Pencil,
+  Printer,
+  Sparkles,
+} from 'lucide-react';
+import {
+  buildGrowthStatsCsv,
+  buildOfficialReportHwpx,
+  triggerBinaryDownload,
+  triggerTextDownload,
+} from '../../services/export/growthHwpxBuilder';
+import { HWPX_MIMETYPE } from '../../services/export/templates/containerXml';
+import { sanitizeFileName } from '../../services/export/templates/xmlUtils';
+import type {
+  GrowthReportPackage,
+  LearnerProfile,
+  OfficialReportDraft,
+  ProgramConfig,
+} from '../../types/growthLog';
+
+interface OfficialReportTabProps {
+  reportPackage: GrowthReportPackage | null;
+  programConfig: ProgramConfig;
+  learners: LearnerProfile[];
+  isGenerating: boolean;
+  onUpdateReport: (next: OfficialReportDraft) => void;
+  onGenerateWithGemini: () => void;
+  onGenerateOfflineDraft: () => void;
+}
+
+export function OfficialReportTab({
+  reportPackage,
+  programConfig,
+  learners,
+  isGenerating,
+  onUpdateReport,
+  onGenerateWithGemini,
+  onGenerateOfflineDraft,
+}: OfficialReportTabProps) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
+  if (!reportPackage) {
+    return (
+      <section className="rounded-2xl border border-dashed border-[#B7C9C0] bg-white px-6 py-14 text-center shadow-xs">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-[#0F766E]">
+          <FileText className="h-6 w-6" />
+        </div>
+        <h3 className="mt-4 text-lg font-bold text-[#17211D]">
+          교육청 두드림학교 운영 결과보고서가 아직 생성되지 않았습니다
+        </h3>
+        <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-[#4A5A53]">
+          누적된 주간 지도 메모와 사전·중간·사후 진단 점수를 바탕으로 1M 컨텍스트 종합 및{' '}
+          <code>Code Execution</code> 검산을 거쳐 행정 보고서와 학부모 성장 편지를 한 번에 완성합니다.
+        </p>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            disabled={isGenerating}
+            onClick={onGenerateWithGemini}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
+          >
+            <Sparkles className="h-4 w-4" />
+            Gemini 3.5 Flash-Lite로 리포트 생성
+          </button>
+          <button
+            type="button"
+            disabled={isGenerating}
+            onClick={onGenerateOfflineDraft}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#0F766E] bg-white px-5 py-2.5 text-sm font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
+          >
+            오프라인 초안 즉시 완성
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const { officialReport, verifiedStats, stage1 } = reportPackage;
+
+  const handleDownloadHwpx = async () => {
+    setDownloading(true);
+    try {
+      const bytes = await buildOfficialReportHwpx(reportPackage, programConfig);
+      const fileName = `${sanitizeFileName(officialReport.documentTitle)}.hwpx`;
+      triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleDownloadCsv = (includeRealNames: boolean) => {
+    const csv = buildGrowthStatsCsv(verifiedStats, learners, includeRealNames);
+    const suffix = includeRealNames ? '로컬실명포함' : '익명제출용';
+    triggerTextDownload(
+      csv,
+      `두드림학교_성장통계_${suffix}_${reportPackage.generatedAt.slice(0, 10)}.csv`,
+      'text/csv;charset=utf-8',
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* 상단 액션 바 & 검산 배지 */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCE5E0] bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 border border-emerald-200">
+            <Cpu className="h-3.5 w-3.5" />
+            {stage1.codeExecutionUsed ? 'Code Execution Python 검산 완료' : '결정론적 통계 엔진 검산 완료'}
+          </span>
+          <span className="text-xs text-[#4A5A53]">생성 모델: {reportPackage.modelUsed}</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsEditing((prev) => !prev)}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            {isEditing ? '편집 완료 (미리보기)' : '문구 직접 편집'}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDownloadCsv(false)}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            통계 CSV (익명)
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            A4 인쇄
+          </button>
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={handleDownloadHwpx}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {downloading ? 'HWPX 생성 중...' : '두드림 결과보고서 .hwpx'}
+          </button>
+        </div>
+      </div>
+
+      {/* Stage 1 검산 요약 콜아웃 */}
+      <div className="no-print flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs leading-relaxed text-emerald-950">
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+        <div>
+          <strong className="font-bold">Stage 1 통계 검산 결과:</strong> {stage1.verificationSummary}
+        </div>
+      </div>
+
+      {/* A4 공문서 시트 미리보기 & 편집 */}
+      <article className="a4-sheet mx-auto max-w-4xl rounded-2xl border border-[#DCE5E0] bg-white p-8 shadow-sm sm:p-10">
+        <header className="border-b-2 border-[#0F766E] pb-4 text-center">
+          {isEditing ? (
+            <input
+              type="text"
+              aria-label="보고서 제목"
+              value={officialReport.documentTitle}
+              onChange={(e) =>
+                onUpdateReport({ ...officialReport, documentTitle: e.target.value })
+              }
+              className="w-full rounded-lg border border-[#C6D4CD] px-3 py-2 text-center text-xl font-bold text-[#0F5132]"
+            />
+          ) : (
+            <h2 className="text-xl font-bold tracking-tight text-[#0F5132] sm:text-2xl">
+              {officialReport.documentTitle}
+            </h2>
+          )}
+          <p className="mt-2 text-xs text-[#4A5A53]">
+            {programConfig.schoolName} · {programConfig.semester} · 작성: {programConfig.instructorName}
+          </p>
+        </header>
+
+        {/* 1. 운영 추진 개요 */}
+        <section className="mt-6">
+          <h3 className="text-base font-bold text-[#0F766E]">1. 운영 추진 개요</h3>
+          {isEditing ? (
+            <textarea
+              rows={4}
+              aria-label="운영 추진 개요"
+              value={officialReport.programOverview}
+              onChange={(e) =>
+                onUpdateReport({ ...officialReport, programOverview: e.target.value })
+              }
+              className="mt-2 w-full rounded-lg border border-[#C6D4CD] p-3 text-sm leading-relaxed"
+            />
+          ) : (
+            <p className="mt-2 text-sm leading-7 text-[#17211D]">{officialReport.programOverview}</p>
+          )}
+
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="핵심 운영 실적 요약표"
+            className="growth-table-wrapper mt-4 rounded-xl border border-[#DCE5E0]"
+          >
+            <table className="text-center text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-[#EAF4F0] font-bold text-[#0F5132]">
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">참여 인원</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">총 지도 회차</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">누적 시수</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">평균 출석률</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">평균 향상도(Δ)</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">도달 전환율</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="tabular-nums bg-white font-semibold text-[#17211D]">
+                  <td className="px-3 py-3">{verifiedStats.totalLearners}명</td>
+                  <td className="px-3 py-3">{verifiedStats.totalSessions}회</td>
+                  <td className="px-3 py-3">{verifiedStats.totalHours}시간</td>
+                  <td className="px-3 py-3">{verifiedStats.averageAttendanceRate}%</td>
+                  <td className="px-3 py-3 text-emerald-700">
+                    {verifiedStats.averageDelta !== null
+                      ? `${verifiedStats.averageDelta >= 0 ? '+' : ''}${verifiedStats.averageDelta}점`
+                      : '-'}
+                  </td>
+                  <td className="px-3 py-3 text-[#0F5132]">
+                    {verifiedStats.reachConversionRate}% ({verifiedStats.postReachedFromUnreachedCount}/
+                    {verifiedStats.preUnreachedCount}명)
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 2. 영역별 사전→사후 진단 도달률 향상 분석 */}
+        <section className="mt-7">
+          <h3 className="text-base font-bold text-[#0F766E]">
+            2. 영역별 사전·사후 진단 도달률 향상 분석
+          </h3>
+          {isEditing ? (
+            <textarea
+              rows={3}
+              aria-label="영역별 분석"
+              value={officialReport.domainAnalysis}
+              onChange={(e) =>
+                onUpdateReport({ ...officialReport, domainAnalysis: e.target.value })
+              }
+              className="mt-2 w-full rounded-lg border border-[#C6D4CD] p-3 text-sm leading-relaxed"
+            />
+          ) : (
+            <p className="mt-2 text-sm leading-7 text-[#17211D]">{officialReport.domainAnalysis}</p>
+          )}
+
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="영역별 사전 사후 비교표"
+            className="growth-table-wrapper mt-4 rounded-xl border border-[#DCE5E0]"
+          >
+            <table className="text-center text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-[#EAF4F0] font-bold text-[#0F5132]">
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">지도 영역</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">인원</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">사전 평균</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">중간 평균</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">사후 평균</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">향상도(Δ)</th>
+                  <th className="border-b border-[#C6D9CF] px-3 py-2.5">도달 전환율</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF3F0] tabular-nums">
+                {verifiedStats.domainSummaries.map((d) => (
+                  <tr key={d.domain}>
+                    <th scope="row" className="bg-[#F8FBF9] px-3 py-2.5 font-bold text-[#17211D]">
+                      {d.domain}
+                    </th>
+                    <td className="px-3 py-2.5">{d.learnerCount}명</td>
+                    <td className="px-3 py-2.5">{d.preAverage !== null ? `${d.preAverage}점` : '-'}</td>
+                    <td className="px-3 py-2.5">{d.midAverage !== null ? `${d.midAverage}점` : '-'}</td>
+                    <td className="px-3 py-2.5 font-semibold">
+                      {d.postAverage !== null ? `${d.postAverage}점` : '-'}
+                    </td>
+                    <td className="px-3 py-2.5 font-bold text-emerald-700">
+                      {d.averageDelta !== null
+                        ? `${d.averageDelta >= 0 ? '+' : ''}${d.averageDelta}점`
+                        : '-'}
+                    </td>
+                    <td className="px-3 py-2.5 font-semibold text-[#0F5132]">
+                      {d.reachConversionRate}% ({d.postReachedFromUnreachedCount}/
+                      {d.preUnreachedCount})
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 3. 주요 운영 성과 */}
+        <section className="mt-7">
+          <h3 className="text-base font-bold text-[#0F766E]">3. 주요 운영 성과</h3>
+          {isEditing ? (
+            <textarea
+              rows={4}
+              aria-label="주요 운영 성과 (줄바꿈으로 구분)"
+              value={officialReport.keyOutcomes.join('\n')}
+              onChange={(e) =>
+                onUpdateReport({
+                  ...officialReport,
+                  keyOutcomes: e.target.value.split('\n').filter((line) => line.trim()),
+                })
+              }
+              className="mt-2 w-full rounded-lg border border-[#C6D4CD] p-3 text-sm leading-relaxed"
+            />
+          ) : (
+            <ol className="mt-2 space-y-1.5 pl-5 text-sm leading-7 text-[#17211D] list-decimal">
+              {officialReport.keyOutcomes.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ol>
+          )}
+        </section>
+
+        {/* 4. 익명 우수 지도 사례 */}
+        <section className="mt-7">
+          <h3 className="text-base font-bold text-[#0F766E]">
+            4. 익명 우수 지도 사례 (개인정보 비식별)
+          </h3>
+          <div className="mt-3 space-y-2.5">
+            {officialReport.exemplaryCases.map((c, idx) => (
+              <div
+                key={`${c.learnerCode}-${idx}`}
+                className="rounded-xl border border-[#E2EAE5] bg-[#FAFDFB] p-4"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                  <span className="rounded-md bg-[#0F766E] px-2 py-0.5 text-white">
+                    {c.learnerCode}
+                  </span>
+                  <span className="rounded-md bg-white px-2 py-0.5 text-[#0F5132] border border-[#DCE5E0]">
+                    {c.domain}
+                  </span>
+                  <span className="tabular-nums text-emerald-700">{c.scoreChangeLabel}</span>
+                </div>
+                <p className="mt-2 text-sm leading-relaxed text-[#17211D]">{c.summary}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* 5. 차기 학기 연계 및 개선 방안 */}
+        <section className="mt-7">
+          <h3 className="text-base font-bold text-[#0F766E]">
+            5. 차기 학기 연계 및 운영 개선 계획
+          </h3>
+          {isEditing ? (
+            <textarea
+              rows={4}
+              aria-label="차기 운영 개선 계획 (줄바꿈으로 구분)"
+              value={officialReport.nextTermImprovements.join('\n')}
+              onChange={(e) =>
+                onUpdateReport({
+                  ...officialReport,
+                  nextTermImprovements: e.target.value.split('\n').filter((line) => line.trim()),
+                })
+              }
+              className="mt-2 w-full rounded-lg border border-[#C6D4CD] p-3 text-sm leading-relaxed"
+            />
+          ) : (
+            <ol className="mt-2 space-y-1.5 pl-5 text-sm leading-7 text-[#17211D] list-decimal">
+              {officialReport.nextTermImprovements.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ol>
+          )}
+        </section>
+
+        <footer className="mt-8 border-t border-[#E2EAE5] pt-4 text-right text-xs text-[#4A5A53]">
+          작성일: {reportPackage.generatedAt.slice(0, 10)} · {programConfig.schoolName}{' '}
+          {programConfig.instructorName}
+        </footer>
+      </article>
+    </div>
+  );
+}
