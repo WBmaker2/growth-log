@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  Check,
   CheckCircle2,
   Download,
+  Globe,
   Heart,
   Mail,
+  MessageSquareText,
   Pencil,
   Printer,
   RefreshCw,
@@ -21,9 +24,12 @@ import {
 } from '../../services/export/growthHwpxBuilder';
 import { HWPX_MIMETYPE } from '../../services/export/templates/containerXml';
 import { sanitizeFileName } from '../../services/export/templates/xmlUtils';
+import { BILINGUAL_LANGUAGES } from '../../services/gemini/bilingualLetterService';
 import { LETTER_TONE_META } from '../../services/gemini/growthReportPipeline';
 import { hydrateStudentNameLocally } from '../../services/privacy/learnerAnonymizer';
+import { buildMobileNoticeSummary } from '../../services/stats/earlyWarningEngine';
 import type {
+  BilingualLanguageCode,
   GrowthReportPackage,
   HwpxLetterExportOptions,
   LearnerProfile,
@@ -33,6 +39,7 @@ import type {
 } from '../../types/growthLog';
 
 const TONE_OPTIONS: ParentLetterTone[] = ['warm_elementary', 'calm_upper', 'formal_notice'];
+const BILINGUAL_CODES: BilingualLanguageCode[] = ['vi', 'zh-CN', 'en', 'ja', 'ru', 'mn', 'tl'];
 
 interface ParentLetterTabProps {
   reportPackage: GrowthReportPackage | null;
@@ -41,11 +48,16 @@ interface ParentLetterTabProps {
   showRealNames: boolean;
   isGenerating: boolean;
   regeneratingCode: string | null;
+  translatingCode: string | null;
   onUpdateLetter: (learnerCode: string, next: ParentLetterDraft) => void;
   onRegenerateSingleLetter: (
     learnerCode: string,
     tone: ParentLetterTone,
     extraRequest?: string,
+  ) => void;
+  onTranslateBilingual: (
+    learnerCode: string,
+    languageCode: BilingualLanguageCode | 'NONE',
   ) => void;
   onGenerateWithGemini: () => void;
   onGenerateOfflineDraft: () => void;
@@ -58,8 +70,10 @@ export function ParentLetterTab({
   showRealNames,
   isGenerating,
   regeneratingCode,
+  translatingCode,
   onUpdateLetter,
   onRegenerateSingleLetter,
+  onTranslateBilingual,
   onGenerateWithGemini,
   onGenerateOfflineDraft,
 }: ParentLetterTabProps) {
@@ -67,7 +81,9 @@ export function ParentLetterTab({
   const [isEditing, setIsEditing] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [selectedTone, setSelectedTone] = useState<ParentLetterTone>('warm_elementary');
+  const [selectedLang, setSelectedLang] = useState<BilingualLanguageCode>('vi');
   const [extraRequest, setExtraRequest] = useState('');
+  const [copiedMobile, setCopiedMobile] = useState(false);
   const [hwpxOpts, setHwpxOpts] = useState<HwpxLetterExportOptions>({
     includeChart: true,
     includeParentReplyBox: true,
@@ -147,6 +163,31 @@ export function ParentLetterTab({
   ].join(' ');
   const stigmaHits = findStigmaTerms(combinedTextForStigmaCheck);
 
+  const handleCopyMobileNotice = async () => {
+    const studentNameForNotice = activeLearner?.realName || activeLetter.learnerCode;
+    const summary = buildMobileNoticeSummary({
+      studentName: studentNameForNotice,
+      schoolName: programConfig.schoolName,
+      semester: programConfig.semester,
+      domain: activeLearner?.primaryDomain ?? activeStat?.primaryDomain ?? '기초학력',
+      attendanceSummary: activeStat
+        ? `총 ${activeStat.attendedSessions + activeStat.lateSessions}회 참여 (출석률 ${activeStat.attendanceRate}%)`
+        : '성실히 참여',
+      topMoment: hydrateStudentNameLocally(
+        activeLetter.observedMoments[0] ?? '스스로 문제를 해결하는 자신감이 자람',
+        studentNameForNotice,
+      ),
+      homeTip: hydrateStudentNameLocally(activeLetter.homeEncouragementTip, studentNameForNotice),
+    });
+    try {
+      await navigator.clipboard.writeText(summary);
+      setCopiedMobile(true);
+      window.setTimeout(() => setCopiedMobile(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   const handleDownloadSingle = async () => {
     if (!activeLearner) return;
     setBusyAction('single');
@@ -159,7 +200,10 @@ export function ParentLetterTab({
         dateStamp: reportPackage.generatedAt.slice(0, 10),
         exportOptions: hwpxOpts,
       });
-      const fileName = `${sanitizeFileName(activeLearner.realName)}_학부모_성장편지.hwpx`;
+      const langSuffix = activeLetter.bilingualTranslation
+        ? `_${activeLetter.bilingualTranslation.languageCode}`
+        : '';
+      const fileName = `${sanitizeFileName(activeLearner.realName)}_학부모_성장편지${langSuffix}.hwpx`;
       triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
     } finally {
       setBusyAction(null);
@@ -205,10 +249,12 @@ export function ParentLetterTab({
   };
 
   const isRegeneratingActive = regeneratingCode === activeLetter.learnerCode;
+  const isTranslatingActive = translatingCode === activeLetter.learnerCode;
+  const bilingual = activeLetter.bilingualTranslation;
 
   return (
     <div className="space-y-4">
-      {/* 상단 툴바 & HWPX 옵션 */}
+      {/* 상단 툴바 & HWPX/어조/다문화 번역 옵션 */}
       <div className="no-print space-y-3 rounded-2xl border border-[#DCE5E0] bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -233,11 +279,28 @@ export function ParentLetterTab({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => void handleCopyMobileNotice()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+            >
+              {copiedMobile ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  알림장 5줄 복사됨
+                </>
+              ) : (
+                <>
+                  <MessageSquareText className="h-3.5 w-3.5" />
+                  알림장·e알리미 5줄 복사
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setIsEditing((prev) => !prev)}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
             >
               <Pencil className="h-3.5 w-3.5" />
-              {isEditing ? '편집 완료' : '편지 문구 편집'}
+              {isEditing ? '편집 완료' : '문구 편집'}
             </button>
             <button
               type="button"
@@ -264,7 +327,7 @@ export function ParentLetterTab({
               className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
             >
               <Archive className="h-3.5 w-3.5" />
-              {busyAction === 'zip' ? 'ZIP 생성 중...' : '개별 편지 일괄 ZIP'}
+              {busyAction === 'zip' ? 'ZIP 생성 중...' : '일괄 ZIP'}
             </button>
             <button
               type="button"
@@ -322,7 +385,7 @@ export function ParentLetterTab({
               placeholder="추가 요청 (예: 발표 자신감 강조)"
               value={extraRequest}
               onChange={(e) => setExtraRequest(e.target.value)}
-              className="min-h-9 w-48 rounded-lg border border-[#C6D4CD] px-2.5 text-xs"
+              className="min-h-9 w-44 rounded-lg border border-[#C6D4CD] px-2.5 text-xs"
             />
             <button
               type="button"
@@ -335,6 +398,51 @@ export function ParentLetterTab({
               <RefreshCw className={`h-3.5 w-3.5 ${isRegeneratingActive ? 'animate-spin' : ''}`} />
               {isRegeneratingActive ? '재생성 중...' : '이 학생 편지만 재생성'}
             </button>
+          </div>
+        </div>
+
+        {/* 다문화 가정 이중언어 번역 바 (7개국어) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EEF3F0] pt-3">
+          <div className="flex items-center gap-2 text-xs">
+            <Globe className="h-4 w-4 text-[#0F766E]" />
+            <span className="font-bold text-[#0F5132]">다문화 가정 이중언어 병기 (7개 언어):</span>
+            {bilingual && (
+              <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-bold text-teal-900 border border-teal-200">
+                현재 적용: {bilingual.languageLabel}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="다문화 번역 언어 선택"
+              value={selectedLang}
+              onChange={(e) => setSelectedLang(e.target.value as BilingualLanguageCode)}
+              className="min-h-9 rounded-lg border border-[#C6D4CD] bg-white px-2.5 text-xs font-medium text-[#17211D]"
+            >
+              {BILINGUAL_CODES.map((code) => (
+                <option key={code} value={code}>
+                  {BILINGUAL_LANGUAGES[code].label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={isTranslatingActive}
+              onClick={() => onTranslateBilingual(activeLetter.learnerCode, selectedLang)}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3 text-xs font-bold text-teal-950 hover:bg-teal-100 disabled:opacity-50"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              {isTranslatingActive ? '번역 중...' : '이중언어 번역 병기'}
+            </button>
+            {bilingual && (
+              <button
+                type="button"
+                onClick={() => onTranslateBilingual(activeLetter.learnerCode, 'NONE')}
+                className="min-h-9 rounded-lg border border-[#DCE5E0] bg-white px-2.5 text-xs font-semibold text-[#4A5A53] hover:bg-slate-50"
+              >
+                한국어만 보기
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -358,6 +466,7 @@ export function ParentLetterTab({
               {showRealNames && learner
                 ? `${learner.realName} (${learner.code})`
                 : `${letter.learnerCode}${learner ? ` · ${learner.primaryDomain}` : ''}`}
+              {letter.bilingualTranslation ? ` [${letter.bilingualTranslation.languageCode}]` : ''}
             </button>
           );
         })}
@@ -370,6 +479,7 @@ export function ParentLetterTab({
             <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100/80 px-3 py-0.5 text-xs font-bold text-amber-900">
               <Heart className="h-3.5 w-3.5" />
               {programConfig.semester} 기초학력 성장 편지
+              {bilingual ? ` · ${bilingual.languageLabel}` : ''}
             </span>
             <h2 className="mt-2 text-xl font-bold text-[#1C2A24]">
               {showRealNames && activeLearner
@@ -506,17 +616,39 @@ export function ParentLetterTab({
           </div>
         ) : (
           <div className="mt-6 space-y-6 text-sm leading-7 text-[#22302A]">
-            <p className="text-base font-bold text-[#0F5132]">{hydrate(activeLetter.greeting)}</p>
-            <p>{hydrate(activeLetter.openingMessage)}</p>
+            <div>
+              <p className="text-base font-bold text-[#0F5132]">{hydrate(activeLetter.greeting)}</p>
+              {bilingual && (
+                <p className="mt-1 text-sm font-semibold text-teal-800">
+                  {hydrate(bilingual.greeting)}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <p>{hydrate(activeLetter.openingMessage)}</p>
+              {bilingual && (
+                <p className="mt-1.5 rounded-lg bg-teal-50/60 px-3 py-2 text-xs leading-relaxed text-teal-950">
+                  {hydrate(bilingual.openingMessage)}
+                </p>
+              )}
+            </div>
 
             <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-5">
               <h3 className="flex items-center gap-1.5 text-sm font-bold text-emerald-900">
                 <Sparkles className="h-4 w-4 text-emerald-700" />
                 이번 학기 교실에서 반짝였던 성장 순간
               </h3>
-              <ul className="mt-3 list-disc space-y-2 pl-5 text-[#1F312A]">
+              <ul className="mt-3 list-disc space-y-2.5 pl-5 text-[#1F312A]">
                 {activeLetter.observedMoments.map((moment, idx) => (
-                  <li key={idx}>{hydrate(moment)}</li>
+                  <li key={idx}>
+                    <div>{hydrate(moment)}</div>
+                    {bilingual?.observedMoments[idx] && (
+                      <div className="mt-0.5 text-xs text-teal-900">
+                        ↳ {hydrate(bilingual.observedMoments[idx])}
+                      </div>
+                    )}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -524,6 +656,11 @@ export function ParentLetterTab({
             <div>
               <h3 className="text-sm font-bold text-[#0F766E]">학기 초와 비교해 자라난 강점</h3>
               <p className="mt-1.5">{hydrate(activeLetter.semesterProgressSummary)}</p>
+              {bilingual && (
+                <p className="mt-1.5 rounded-lg bg-teal-50/60 px-3 py-2 text-xs leading-relaxed text-teal-950">
+                  {hydrate(bilingual.semesterProgressSummary)}
+                </p>
+              )}
             </div>
 
             <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-5">
@@ -531,16 +668,27 @@ export function ParentLetterTab({
                 가정에서 함께해 주시면 좋은 하루 5분 격려 팁
               </h3>
               <p className="mt-1.5 text-amber-950">{hydrate(activeLetter.homeEncouragementTip)}</p>
+              {bilingual && (
+                <p className="mt-2 border-t border-amber-200/80 pt-2 text-xs leading-relaxed text-amber-950">
+                  {hydrate(bilingual.homeEncouragementTip)}
+                </p>
+              )}
             </div>
 
-            <p>{hydrate(activeLetter.closingMessage)}</p>
+            <div>
+              <p>{hydrate(activeLetter.closingMessage)}</p>
+              {bilingual && (
+                <p className="mt-1.5 text-xs leading-relaxed text-teal-900">
+                  {hydrate(bilingual.closingMessage)}
+                </p>
+              )}
+            </div>
 
             <footer className="border-t border-[#EAE3CE] pt-4 text-right text-xs font-medium text-[#5A6760]">
               {reportPackage.generatedAt.slice(0, 10)} · {programConfig.schoolName}{' '}
               {programConfig.instructorName} 올림
             </footer>
 
-            {/* 선택형 가정 응원 회신란 미리보기 */}
             {hwpxOpts.includeParentReplyBox && (
               <div className="mt-6 pt-2">
                 <div className="flex items-center gap-2 text-[11px] font-semibold text-[#7A7260]">
@@ -551,7 +699,10 @@ export function ParentLetterTab({
                 </div>
                 <div className="mt-3 rounded-xl border border-[#DDD5BF] bg-white p-4">
                   <div className="text-xs font-bold text-[#0F5132]">
-                    가정에서 {showRealNames && activeLearner ? activeLearner.realName : activeLetter.learnerCode}{' '}
+                    가정에서{' '}
+                    {showRealNames && activeLearner
+                      ? activeLearner.realName
+                      : activeLetter.learnerCode}{' '}
                     학생과 학교에 전하는 응원 한마디 (학부모 회신란)
                   </div>
                   <div className="mt-3 h-14 rounded-lg border border-dashed border-[#DDD5BF] bg-[#FCFBF7]" />

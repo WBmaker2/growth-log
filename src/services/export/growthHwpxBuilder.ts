@@ -3,11 +3,13 @@ import type {
   GroupGrowthStats,
   GrowthReportPackage,
   HwpxLetterExportOptions,
+  HwpxLogbookExportOptions,
   HwpxReportExportOptions,
   LearnerGrowthStats,
   LearnerProfile,
   ParentLetterDraft,
   ProgramConfig,
+  WeeklyMemo,
 } from '../../types/growthLog';
 import { renderDomainBarChartPng, renderLearnerLineChartPng } from './chartImageRenderer';
 import {
@@ -24,6 +26,7 @@ import {
   DEFAULT_LETTER_HWPX_OPTIONS,
   type HydratedParentLetterEntry,
 } from './templates/letterSectionXml';
+import { buildAttendanceLogbookSectionXml } from './templates/logbookSectionXml';
 import {
   buildOfficialReportSectionXml,
   DEFAULT_REPORT_HWPX_OPTIONS,
@@ -266,6 +269,28 @@ export async function buildParentLettersZipBundle(
   });
 
   return bundleZip.generateAsync({ type: 'uint8array' });
+}
+
+/**
+ * 4-B. 정산 증빙용 월별/전체 출석부 및 누적 지도일지 .hwpx 생성
+ */
+export async function buildAttendanceLogbookHwpx(params: {
+  programConfig: ProgramConfig;
+  learners: LearnerProfile[];
+  memos: WeeklyMemo[];
+  options?: Partial<HwpxLogbookExportOptions>;
+}): Promise<Uint8Array> {
+  const { sectionXml, previewText } = buildAttendanceLogbookSectionXml(params);
+  const periodTag =
+    !params.options?.monthFilter || params.options.monthFilter === 'ALL'
+      ? '전체학기'
+      : params.options.monthFilter;
+  return packHwpxDocument({
+    title: `${params.programConfig.programName}_출석부_지도일지_${periodTag}`,
+    creator: `${params.programConfig.schoolName} ${params.programConfig.instructorName}`,
+    sectionXml,
+    previewText,
+  });
 }
 
 /**

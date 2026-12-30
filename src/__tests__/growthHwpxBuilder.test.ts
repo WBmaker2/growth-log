@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { buildSampleWorkspace } from '../data/sampleWorkspace';
 import { findStigmaTerms } from '../schemas/growthSchemas';
 import {
+  buildAttendanceLogbookHwpx,
   buildCombinedParentLettersHwpx,
   buildOfficialReportHwpx,
   buildParentLettersZipBundle,
   buildSingleParentLetterHwpx,
 } from '../services/export/growthHwpxBuilder';
 import { HWPX_MIMETYPE } from '../services/export/templates/containerXml';
+import { translateParentLetterBilingual } from '../services/gemini/bilingualLetterService';
 import { buildLocalDeterministicDraft } from '../services/gemini/growthReportPipeline';
 import { countUnreplacedPlaceholders } from '../services/privacy/learnerAnonymizer';
 
@@ -124,5 +126,48 @@ describe('growthHwpxBuilder (OWPML KS X 6101)', () => {
     const fileNames = Object.keys(bundle.files);
     // 개별 5개 + 전체 모음 1개 = 6개 .hwpx
     expect(fileNames.filter((n) => n.endsWith('.hwpx'))).toHaveLength(sample.learners.length + 1);
+  });
+
+  it('정산용 월별 출석부·지도일지 .hwpx 및 다문화 7개국 이중언어 성장 편지 .hwpx가 규격을 준수한다', async () => {
+    const sample = buildSampleWorkspace();
+
+    // 1. 월별 출석부·지도일지 .hwpx (익명 모드)
+    const logbookBytes = await buildAttendanceLogbookHwpx({
+      programConfig: sample.programConfig,
+      learners: sample.learners,
+      memos: sample.memos,
+      options: { monthFilter: '2026-04', includeRealNames: false, includeSignatureBox: true },
+    });
+    const logFirst = inspectFirstZipEntry(logbookBytes);
+    expect(logFirst.name).toBe('mimetype');
+    expect(logFirst.compressionMethod).toBe(0);
+    const logZip = await JSZip.loadAsync(logbookBytes);
+    const logXml = (await logZip.file('Contents/section0.xml')?.async('string')) ?? '';
+    expect(logXml).toContain('2026-04');
+    expect(logXml).toContain('지도 실적 확인 및 서명');
+    expect(logXml).not.toContain('김서준');
+
+    // 2. 다문화 이중언어 성장 편지 .hwpx (베트남어 vi 병기 + {{STUDENT_NAME}} 치환 누락 0건)
+    const pkg = buildLocalDeterministicDraft({
+      programConfig: sample.programConfig,
+      learners: sample.learners,
+      scores: sample.scores,
+      memos: sample.memos,
+    });
+    const translation = await translateParentLetterBilingual({
+      letter: pkg.parentLetters[0],
+      languageCode: 'vi',
+    });
+    const bilingualBytes = await buildSingleParentLetterHwpx({
+      letter: { ...pkg.parentLetters[0], bilingualTranslation: translation },
+      learner: sample.learners[0],
+      stat: pkg.verifiedStats.learnerStats[0],
+      programConfig: sample.programConfig,
+    });
+    const biZip = await JSZip.loadAsync(bilingualBytes);
+    const biXml = (await biZip.file('Contents/section0.xml')?.async('string')) ?? '';
+    expect(countUnreplacedPlaceholders(biXml)).toBe(0);
+    expect(biXml).toContain('Tiếng Việt');
+    expect(biXml).toContain('김서준');
   });
 });

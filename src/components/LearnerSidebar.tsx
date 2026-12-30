@@ -1,28 +1,93 @@
-import { Eye, EyeOff, Plus, ShieldCheck, Trash2, UserCheck } from 'lucide-react';
-import type { LearnerGrowthStats, LearnerProfile } from '../types/growthLog';
+import { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Pencil,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
+import type {
+  DiagnosticDomain,
+  EarlyWarningSignal,
+  LearnerGrowthStats,
+  LearnerProfile,
+} from '../types/growthLog';
 
 interface LearnerSidebarProps {
   learners: LearnerProfile[];
   learnerStats: LearnerGrowthStats[];
+  warningSignals: EarlyWarningSignal[];
   selectedLearnerId: string | null;
   showRealNames: boolean;
   onToggleRealNames: () => void;
   onSelectLearner: (id: string) => void;
   onOpenAddLearner: () => void;
+  onEditLearner: (learner: LearnerProfile) => void;
   onDeleteLearner: (id: string) => void;
 }
 
 export function LearnerSidebar({
   learners,
   learnerStats,
+  warningSignals,
   selectedLearnerId,
   showRealNames,
   onToggleRealNames,
   onSelectLearner,
   onOpenAddLearner,
+  onEditLearner,
   onDeleteLearner,
 }: LearnerSidebarProps) {
-  const statById = new Map(learnerStats.map((s) => [s.learnerId, s]));
+  const [query, setQuery] = useState('');
+  const [domainFilter, setDomainFilter] = useState<DiagnosticDomain | 'ALL'>('ALL');
+
+  const statById = useMemo(
+    () => new Map(learnerStats.map((s) => [s.learnerId, s])),
+    [learnerStats],
+  );
+
+  const signalsByLearnerId = useMemo(() => {
+    const map = new Map<string, EarlyWarningSignal[]>();
+    for (const sig of warningSignals) {
+      const list = map.get(sig.learnerId) ?? [];
+      list.push(sig);
+      map.set(sig.learnerId, list);
+    }
+    return map;
+  }, [warningSignals]);
+
+  const activeDomains = useMemo(() => {
+    const set = new Set<DiagnosticDomain>();
+    for (const l of learners) {
+      set.add(l.primaryDomain);
+      for (const d of l.supportDomains ?? []) set.add(d);
+    }
+    return Array.from(set);
+  }, [learners]);
+
+  const filteredLearners = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return learners.filter((l) => {
+      if (
+        domainFilter !== 'ALL' &&
+        l.primaryDomain !== domainFilter &&
+        !(l.supportDomains ?? []).includes(domainFilter)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        l.code.toLowerCase().includes(q) ||
+        l.primaryDomain.toLowerCase().includes(q) ||
+        (showRealNames && l.realName.toLowerCase().includes(q))
+      );
+    });
+  }, [domainFilter, learners, query, showRealNames]);
 
   return (
     <aside
@@ -53,6 +118,52 @@ export function LearnerSidebar({
         실명은 로컬 브라우저에만 저장됩니다. API 전송은 항상 <strong>학습자 A~H</strong> 익명 코드로만 수행됩니다.
       </p>
 
+      {/* 학습자 검색 & 영역 필터 */}
+      {learners.length > 0 && (
+        <search className="mt-3 space-y-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#5A6C64]" />
+            <input
+              type="search"
+              aria-label="학습자 검색"
+              placeholder={showRealNames ? '이름·코드·영역 검색' : '코드·영역 검색'}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="min-h-9 w-full rounded-lg border border-[#DCE5E0] bg-[#FAFDFB] pl-8 pr-2.5 text-xs"
+            />
+          </div>
+          {activeDomains.length > 1 && (
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => setDomainFilter('ALL')}
+                className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                  domainFilter === 'ALL'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'bg-[#F0F5F2] text-[#4A5A53] hover:bg-emerald-50'
+                }`}
+              >
+                전체
+              </button>
+              {activeDomains.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setDomainFilter(d)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                    domainFilter === d
+                      ? 'bg-[#0F766E] text-white'
+                      : 'bg-[#F0F5F2] text-[#4A5A53] hover:bg-emerald-50'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+          )}
+        </search>
+      )}
+
       <div className="mt-3 flex-1 space-y-2">
         {learners.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#C6D4CD] bg-[#FAFBF9] px-3 py-6 text-center text-xs text-[#4A5A53]">
@@ -60,9 +171,15 @@ export function LearnerSidebar({
             <br />
             아래 버튼으로 학습자를 추가하거나 샘플 데이터를 불러오세요.
           </div>
+        ) : filteredLearners.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#C6D4CD] bg-[#FAFBF9] px-3 py-5 text-center text-xs text-[#4A5A53]">
+            조건에 맞는 학습자가 없습니다.
+          </div>
         ) : (
-          learners.map((learner) => {
+          filteredLearners.map((learner) => {
             const stat = statById.get(learner.id);
+            const signals = signalsByLearnerId.get(learner.id) ?? [];
+            const topSignal = signals[0] ?? null;
             const isSelected = learner.id === selectedLearnerId;
             const delta = stat?.deltaPreToPost ?? null;
 
@@ -97,7 +214,7 @@ export function LearnerSidebar({
                   className="w-full p-3 text-left"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span
                         className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
                           isSelected
@@ -114,7 +231,7 @@ export function LearnerSidebar({
                         <div className="truncate text-[11px] text-[#4A5A53]">
                           {showRealNames
                             ? `${learner.code}${learner.gradeClass ? ` · ${learner.gradeClass}` : ''}`
-                            : `${learner.primaryDomain} 중점`}
+                            : `${(stat?.supportDomains ?? [learner.primaryDomain]).join('·')} 중점`}
                         </div>
                       </div>
                     </div>
@@ -125,11 +242,31 @@ export function LearnerSidebar({
                     </span>
                   </div>
 
+                  {/* 조기 관심 알림 배지 */}
+                  {topSignal && (
+                    <div
+                      className={`mt-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        topSignal.severity === 'alert'
+                          ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                          : topSignal.severity === 'opportunity'
+                            ? 'bg-indigo-50 text-indigo-900 border border-indigo-200'
+                            : 'bg-amber-50 text-amber-900 border border-amber-200'
+                      }`}
+                    >
+                      {topSignal.severity === 'opportunity' ? (
+                        <Sparkles className="h-3 w-3" />
+                      ) : (
+                        <AlertCircle className="h-3 w-3" />
+                      )}
+                      {topSignal.title}
+                    </div>
+                  )}
+
                   <div className="mt-2.5 flex items-center justify-between text-xs text-[#4A5A53]">
-                    <span className="inline-flex items-center gap-1 rounded-md bg-white/80 px-1.5 py-0.5 font-medium text-[#2A3F37] border border-[#DCE5E0]">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-[#DCE5E0] bg-white/80 px-1.5 py-0.5 font-medium text-[#2A3F37]">
                       {learner.primaryDomain}
                     </span>
-                    <div className="tabular-nums flex items-center gap-2">
+                    <div className="tabular-nums flex items-center gap-2 pr-12">
                       {delta !== null && (
                         <span
                           className={`font-bold ${
@@ -146,17 +283,32 @@ export function LearnerSidebar({
                     </div>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  aria-label={`${learner.code} 삭제`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteLearner(learner.id);
-                  }}
-                  className="absolute right-2 bottom-2 hidden rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 group-hover:inline-flex"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+
+                {/* 수정·삭제 액션 버튼 */}
+                <div className="absolute bottom-2 right-2 flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label={`${learner.code} 프로필 수정`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditLearner(learner);
+                    }}
+                    className="rounded-md p-1 text-slate-400 hover:bg-emerald-50 hover:text-[#0F766E]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${learner.code} 삭제`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteLearner(learner.id);
+                    }}
+                    className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             );
           })

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   CalendarRange,
+  ChevronDown,
+  ChevronUp,
   Database,
   Download,
   FileText,
@@ -25,7 +27,7 @@ import { ParentLetterTab } from './components/tabs/ParentLetterTab';
 import { WeeklyMemoInputCard } from './components/WeeklyMemoInputCard';
 import { useGrowthTracker } from './hooks/useGrowthTracker';
 import { generateLearnerCode } from './services/privacy/learnerAnonymizer';
-import type { ReportPresetType } from './types/growthLog';
+import type { LearnerProfile, ReportPresetType } from './types/growthLog';
 
 type ActiveTab = 'chart' | 'report' | 'letter';
 
@@ -43,11 +45,13 @@ const TABS: Array<{ id: ActiveTab; label: string; icon: typeof BarChart3 }> = [
 export default function App() {
   const tracker = useGrowthTracker();
   const [activeTab, setActiveTab] = useState<ActiveTab>('chart');
-  const [addLearnerOpen, setAddLearnerOpen] = useState(false);
+  const [learnerDialogOpen, setLearnerDialogOpen] = useState(false);
+  const [editingLearner, setEditingLearner] = useState<LearnerProfile | null>(null);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [semesterModalOpen, setSemesterModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [mobileRosterOpen, setMobileRosterOpen] = useState(false);
 
   // Zero-PII API 전송 감사 모달 상태
   const [auditModalOpen, setAuditModalOpen] = useState(false);
@@ -66,6 +70,25 @@ export default function App() {
     window.addEventListener('beforeinstallprompt', handler);
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
+
+  // 교실 빠른 키보드 단축키 (Alt+B: 일괄 입력, Alt+N: 메모 입력 포커스)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey) return;
+      if (e.key.toLowerCase() === 'b' && tracker.learners.length > 0) {
+        e.preventDefault();
+        setBatchModalOpen(true);
+      } else if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setActiveTab('chart');
+        window.setTimeout(() => {
+          document.getElementById('memo-content')?.focus();
+        }, 50);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [tracker.learners.length]);
 
   const handleInstallPwa = async () => {
     if (!installPrompt) return;
@@ -202,6 +225,7 @@ export default function App() {
             {tracker.learners.length > 0 && (
               <button
                 type="button"
+                title="단축키: Alt+B"
                 onClick={() => setBatchModalOpen(true)}
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#0F766E] bg-[#F3FAF7] px-3 py-1.5 text-xs font-bold text-[#0F5132] hover:bg-emerald-100"
               >
@@ -223,7 +247,7 @@ export default function App() {
               className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-[#F3F8F5]"
             >
               <Lock className="h-3.5 w-3.5 text-[#0F766E]" />
-              암호화 백업
+              백업·병합
             </button>
             <button
               type="button"
@@ -295,20 +319,61 @@ export default function App() {
             </button>
           </div>
         )}
+
+        {/* 모바일/태블릿 교실용 학습자 명단 접기/펼치기 바 */}
+        {tracker.learners.length > 0 && (
+          <div className="mb-2 flex items-center justify-between rounded-xl border border-[#DCE5E0] bg-white px-3.5 py-2 lg:hidden">
+            <span className="text-xs font-bold text-[#17211D]">
+              선택 학습자:{' '}
+              {tracker.selectedLearner
+                ? tracker.showRealNames
+                  ? `${tracker.selectedLearner.realName} (${tracker.selectedLearner.code})`
+                  : tracker.selectedLearner.code
+                : '-'}
+            </span>
+            <button
+              type="button"
+              aria-expanded={mobileRosterOpen}
+              onClick={() => setMobileRosterOpen((prev) => !prev)}
+              className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-[#EFF4F1] px-2.5 text-xs font-bold text-[#0F5132]"
+            >
+              {mobileRosterOpen ? (
+                <>
+                  명단 접기 <ChevronUp className="h-3.5 w-3.5" />
+                </>
+              ) : (
+                <>
+                  명단 펼치기 ({tracker.learners.length}) <ChevronDown className="h-3.5 w-3.5" />
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 메인 2-Column 워크스페이스 */}
       <main className="mx-auto grid max-w-[1400px] grid-cols-1 gap-5 px-4 py-4 sm:px-6 lg:grid-cols-[290px_minmax(0,1fr)]">
         {/* 좌측 익명 학습자 사이드바 */}
-        <div className="space-y-3">
+        <div className={`space-y-3 ${mobileRosterOpen ? 'block' : 'hidden lg:block'}`}>
           <LearnerSidebar
             learners={tracker.learners}
             learnerStats={tracker.groupStats.learnerStats}
+            warningSignals={tracker.warningSignals}
             selectedLearnerId={tracker.selectedLearnerId}
             showRealNames={tracker.showRealNames}
             onToggleRealNames={() => tracker.setShowRealNames((prev) => !prev)}
-            onSelectLearner={tracker.setSelectedLearnerId}
-            onOpenAddLearner={() => setAddLearnerOpen(true)}
+            onSelectLearner={(id) => {
+              tracker.setSelectedLearnerId(id);
+              setMobileRosterOpen(false);
+            }}
+            onOpenAddLearner={() => {
+              setEditingLearner(null);
+              setLearnerDialogOpen(true);
+            }}
+            onEditLearner={(learner) => {
+              setEditingLearner(learner);
+              setLearnerDialogOpen(true);
+            }}
             onDeleteLearner={tracker.deleteLearner}
           />
 
@@ -319,7 +384,11 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    if (window.confirm('로컬에 저장된 현재 학기 기록을 초기화할까요? (직전 상태는 자동 스냅샷에 보관됩니다)')) {
+                    if (
+                      window.confirm(
+                        '로컬에 저장된 현재 학기 기록을 초기화할까요? (직전 상태는 자동 스냅샷에 보관됩니다)',
+                      )
+                    ) {
                       void tracker.resetWorkspace();
                     }
                   }}
@@ -343,6 +412,9 @@ export default function App() {
               >
                 학기 전환 · 차기 학기 이관
               </button>
+              <p className="pt-1 text-[10px] text-[#6B7C74]">
+                단축키: <code>Alt+B</code> 일괄 출석·점수 · <code>Alt+N</code> 새 메모 포커스
+              </p>
             </div>
           )}
         </div>
@@ -376,7 +448,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAddLearnerOpen(true)}
+                  onClick={() => {
+                    setEditingLearner(null);
+                    setLearnerDialogOpen(true);
+                  }}
                   className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#0F766E] bg-white px-5 py-2.5 text-sm font-semibold text-[#0F766E] hover:bg-emerald-50"
                 >
                   첫 학습자 직접 등록하기
@@ -435,18 +510,17 @@ export default function App() {
               </div>
 
               {/* 탭 패널 */}
-              <div
-                role="tabpanel"
-                aria-labelledby={`tab-${activeTab}`}
-                className="min-w-0"
-              >
+              <div role="tabpanel" aria-labelledby={`tab-${activeTab}`} className="min-w-0">
                 {activeTab === 'chart' && (
                   <GrowthChartTab
                     groupStats={tracker.groupStats}
                     learners={tracker.learners}
+                    warningSignals={tracker.warningSignals}
+                    customBlockedTerms={tracker.privacySettings.customBlockedTerms}
                     selectedLearner={tracker.selectedLearner}
                     selectedLearnerMemos={selectedLearnerMemos}
                     showRealNames={tracker.showRealNames}
+                    onUpdateMemo={tracker.updateWeeklyMemo}
                     onDeleteMemo={tracker.deleteWeeklyMemo}
                   />
                 )}
@@ -456,7 +530,10 @@ export default function App() {
                     reportPackage={tracker.reportPackage}
                     programConfig={tracker.programConfig}
                     learners={tracker.learners}
+                    memos={tracker.memos}
                     easyReadHandoff={tracker.easyReadHandoff}
+                    neisReferenceDrafts={tracker.neisReferenceDrafts}
+                    showRealNames={tracker.showRealNames}
                     reportPreset={tracker.reportPreset}
                     isGenerating={tracker.isGenerating}
                     onSelectPreset={tracker.setReportPreset}
@@ -474,9 +551,13 @@ export default function App() {
                     showRealNames={tracker.showRealNames}
                     isGenerating={tracker.isGenerating}
                     regeneratingCode={tracker.regeneratingCode}
+                    translatingCode={tracker.translatingCode}
                     onUpdateLetter={tracker.updateParentLetter}
                     onRegenerateSingleLetter={(code, tone, req) =>
                       void tracker.regenerateLetterForLearner(code, tone, req)
+                    }
+                    onTranslateBilingual={(code, lang) =>
+                      void tracker.translateLetterBilingual(code, lang)
                     }
                     onGenerateWithGemini={() => requestGeminiGeneration()}
                     onGenerateOfflineDraft={() => handleGenerateOffline()}
@@ -490,10 +571,20 @@ export default function App() {
 
       {/* 네이티브 <dialog> 모달 6종 */}
       <AddLearnerDialog
-        open={addLearnerOpen}
+        open={learnerDialogOpen}
         nextCode={generateLearnerCode(tracker.learners.length)}
-        onClose={() => setAddLearnerOpen(false)}
-        onSubmit={tracker.addLearner}
+        editingLearner={editingLearner}
+        onClose={() => {
+          setLearnerDialogOpen(false);
+          setEditingLearner(null);
+        }}
+        onSubmit={(data) => {
+          if (editingLearner) {
+            tracker.updateLearner(editingLearner.id, data);
+          } else {
+            tracker.addLearner(data);
+          }
+        }}
       />
 
       <BatchSessionModal
@@ -549,6 +640,7 @@ export default function App() {
         open={backupOpen}
         onClose={() => setBackupOpen(false)}
         onExport={tracker.exportBackupJson}
+        onPreviewMerge={tracker.previewMergeBackupJson}
         onImport={tracker.importBackupJson}
       />
     </div>

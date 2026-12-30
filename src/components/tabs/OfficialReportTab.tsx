@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BookOpen,
+  CalendarDays,
   Check,
   CheckCircle2,
+  ClipboardList,
   Copy,
   Cpu,
   Download,
@@ -13,6 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  buildAttendanceLogbookHwpx,
   buildGrowthStatsCsv,
   buildOfficialReportHwpx,
   triggerBinaryDownload,
@@ -24,11 +27,14 @@ import { REPORT_PRESET_META } from '../../services/gemini/growthReportPipeline';
 import type {
   EasyReadHandoffItem,
   GrowthReportPackage,
+  HwpxLogbookExportOptions,
   HwpxReportExportOptions,
   LearnerProfile,
+  NeisReferenceDraft,
   OfficialReportDraft,
   ProgramConfig,
   ReportPresetType,
+  WeeklyMemo,
 } from '../../types/growthLog';
 
 const PRESET_LIST: ReportPresetType[] = [
@@ -41,7 +47,10 @@ interface OfficialReportTabProps {
   reportPackage: GrowthReportPackage | null;
   programConfig: ProgramConfig;
   learners: LearnerProfile[];
+  memos: WeeklyMemo[];
   easyReadHandoff: EasyReadHandoffItem[];
+  neisReferenceDrafts: NeisReferenceDraft[];
+  showRealNames: boolean;
   reportPreset: ReportPresetType;
   isGenerating: boolean;
   onSelectPreset: (preset: ReportPresetType) => void;
@@ -54,7 +63,10 @@ export function OfficialReportTab({
   reportPackage,
   programConfig,
   learners,
+  memos,
   easyReadHandoff,
+  neisReferenceDrafts,
+  showRealNames,
   reportPreset,
   isGenerating,
   onSelectPreset,
@@ -64,75 +76,190 @@ export function OfficialReportTab({
 }: OfficialReportTabProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [downloadingLogbook, setDownloadingLogbook] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
   const [hwpxOpts, setHwpxOpts] = useState<HwpxReportExportOptions>({
     includeChart: true,
     includeApprovalBox: true,
     includePageNumbers: true,
   });
 
-  const handleCopyEasyRead = async (item: EasyReadHandoffItem) => {
+  const [logbookOpts, setLogbookOpts] = useState<HwpxLogbookExportOptions>({
+    monthFilter: 'ALL',
+    includeRealNames: false,
+    includeSignatureBox: true,
+  });
+
+  const availableMonths = useMemo(() => {
+    const months = new Set<string>();
+    for (const m of memos) {
+      if (m.sessionDate && m.sessionDate.length >= 7) {
+        months.add(m.sessionDate.slice(0, 7));
+      }
+    }
+    return Array.from(months).sort();
+  }, [memos]);
+
+  const learnerByCode = useMemo(
+    () => new Map(learners.map((l) => [l.code, l])),
+    [learners],
+  );
+
+  const copyText = async (key: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(item.easyReadPrompt);
-      setCopiedCode(item.learnerCode);
-      window.setTimeout(() => setCopiedCode(null), 2000);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 2000);
     } catch {
       // clipboard fallback ignored
     }
   };
 
+  const handleDownloadLogbook = async () => {
+    setDownloadingLogbook(true);
+    try {
+      const bytes = await buildAttendanceLogbookHwpx({
+        programConfig,
+        learners,
+        memos,
+        options: logbookOpts,
+      });
+      const periodTag = logbookOpts.monthFilter === 'ALL' ? '전체학기' : logbookOpts.monthFilter;
+      const fileName = `${sanitizeFileName(programConfig.programName)}_출석부_지도일지_${periodTag}.hwpx`;
+      triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
+    } finally {
+      setDownloadingLogbook(false);
+    }
+  };
+
+  const logbookPanel = (
+    <section className="no-print mx-auto max-w-4xl rounded-2xl border border-[#DCE5E0] bg-white p-5 shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-5 w-5 text-[#0F766E]" />
+            <h3 className="text-base font-bold text-[#17211D]">
+              교육청 예산·수당 정산용 「출석부 · 누적 지도일지 .hwpx」
+            </h3>
+          </div>
+          <p className="mt-0.5 text-xs text-[#4A5A53]">
+            월별 또는 전체 학기 출석부 매트릭스, 회차별 지도일지, 지도교사·확인자 서명란을 한 번에 출력합니다.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={downloadingLogbook || learners.length === 0}
+          onClick={() => void handleDownloadLogbook()}
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
+        >
+          <Download className="h-3.5 w-3.5" />
+          {downloadingLogbook ? '출석부 생성 중...' : '출석부·지도일지 정산용 .hwpx'}
+        </button>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-[#EEF3F0] pt-3 text-xs text-[#354A42]">
+        <div className="flex items-center gap-2">
+          <label htmlFor="logbook-month" className="font-bold text-[#0F5132]">
+            정산 기간:
+          </label>
+          <select
+            id="logbook-month"
+            value={logbookOpts.monthFilter}
+            onChange={(e) =>
+              setLogbookOpts((o) => ({ ...o, monthFilter: e.target.value }))
+            }
+            className="min-h-9 rounded-lg border border-[#C6D4CD] bg-white px-2.5 text-xs font-semibold"
+          >
+            <option value="ALL">전체 학기 ({memos.length}건)</option>
+            {availableMonths.map((ym) => (
+              <option key={ym} value={ym}>
+                {ym}월 정산분 ({memos.filter((m) => m.sessionDate.startsWith(ym)).length}건)
+              </option>
+            ))}
+          </select>
+        </div>
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={logbookOpts.includeRealNames}
+            onChange={(e) =>
+              setLogbookOpts((o) => ({ ...o, includeRealNames: e.target.checked }))
+            }
+            className="h-4 w-4 accent-[#0F766E]"
+          />
+          내부 정산 확인용 실명 표기 (미체크 시 익명 코드)
+        </label>
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={logbookOpts.includeSignatureBox}
+            onChange={(e) =>
+              setLogbookOpts((o) => ({ ...o, includeSignatureBox: e.target.checked }))
+            }
+            className="h-4 w-4 accent-[#0F766E]"
+          />
+          지도교사·확인자 서명란 포함
+        </label>
+      </div>
+    </section>
+  );
+
   if (!reportPackage) {
     return (
-      <section className="rounded-2xl border border-dashed border-[#B7C9C0] bg-white px-6 py-12 text-center shadow-xs">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-[#0F766E]">
-          <FileText className="h-6 w-6" />
-        </div>
-        <h3 className="mt-4 text-lg font-bold text-[#17211D]">
-          공식 보고서 양식을 선택하고 한 학기 성과 보고서를 생성하세요
-        </h3>
-        <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-[#4A5A53]">
-          누적된 주간 지도 메모와 사전·중간·사후 진단 점수를 바탕으로 1M 컨텍스트 종합 및{' '}
-          <code>Code Execution</code> 검산을 거쳐 행정 보고서와 학부모 성장 편지를 한 번에 완성합니다.
-        </p>
+      <div className="space-y-4">
+        <section className="rounded-2xl border border-dashed border-[#B7C9C0] bg-white px-6 py-12 text-center shadow-xs">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-[#0F766E]">
+            <FileText className="h-6 w-6" />
+          </div>
+          <h3 className="mt-4 text-lg font-bold text-[#17211D]">
+            공식 보고서 양식을 선택하고 한 학기 성과 보고서를 생성하세요
+          </h3>
+          <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-[#4A5A53]">
+            누적된 주간 지도 메모와 사전·중간·사후 진단 점수를 바탕으로 1M 컨텍스트 종합 및{' '}
+            <code>Code Execution</code> 검산을 거쳐 행정 보고서와 학부모 성장 편지를 한 번에 완성합니다.
+          </p>
 
-        {/* 공문서 프리셋 3종 선택 */}
-        <div className="mx-auto mt-5 flex max-w-2xl flex-wrap justify-center gap-2">
-          {PRESET_LIST.map((preset) => (
+          <div className="mx-auto mt-5 flex max-w-2xl flex-wrap justify-center gap-2">
+            {PRESET_LIST.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => onSelectPreset(preset)}
+                className={`min-h-10 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  reportPreset === preset
+                    ? 'border-[#0F766E] bg-[#0F766E] text-white shadow-xs'
+                    : 'border-[#DCE5E0] bg-[#F7FAF8] text-[#354A42] hover:bg-emerald-50'
+                }`}
+              >
+                {REPORT_PRESET_META[preset].label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
             <button
-              key={preset}
               type="button"
-              onClick={() => onSelectPreset(preset)}
-              className={`min-h-10 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                reportPreset === preset
-                  ? 'border-[#0F766E] bg-[#0F766E] text-white shadow-xs'
-                  : 'border-[#DCE5E0] bg-[#F7FAF8] text-[#354A42] hover:bg-emerald-50'
-              }`}
+              disabled={isGenerating}
+              onClick={() => onGenerateWithGemini(reportPreset)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
             >
-              {REPORT_PRESET_META[preset].label}
+              <Sparkles className="h-4 w-4" />
+              Gemini 3.5 Flash-Lite로 생성
             </button>
-          ))}
-        </div>
+            <button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => onGenerateOfflineDraft(reportPreset)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#0F766E] bg-white px-5 py-2.5 text-sm font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
+            >
+              오프라인 초안 즉시 완성
+            </button>
+          </div>
+        </section>
 
-        <div className="mt-6 flex flex-wrap justify-center gap-3">
-          <button
-            type="button"
-            disabled={isGenerating}
-            onClick={() => onGenerateWithGemini(reportPreset)}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
-          >
-            <Sparkles className="h-4 w-4" />
-            Gemini 3.5 Flash-Lite로 생성
-          </button>
-          <button
-            type="button"
-            disabled={isGenerating}
-            onClick={() => onGenerateOfflineDraft(reportPreset)}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#0F766E] bg-white px-5 py-2.5 text-sm font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
-          >
-            오프라인 초안 즉시 완성
-          </button>
-        </div>
-      </section>
+        {logbookPanel}
+      </div>
     );
   }
 
@@ -261,7 +388,7 @@ export function OfficialReportTab({
               하단 쪽번호 표시
             </label>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-900 border border-emerald-200">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-900">
             <Cpu className="h-3 w-3" />
             {stage1.codeExecutionUsed ? 'Code Execution Python 검산 완료' : '결정론적 통계 엔진 검산 완료'}
           </span>
@@ -337,7 +464,6 @@ export function OfficialReportTab({
           </p>
         </header>
 
-        {/* 1. 운영 추진 개요 */}
         <section className="mt-6">
           <h3 className="text-base font-bold text-[#0F766E]">1. 운영 추진 개요</h3>
           {isEditing ? (
@@ -392,7 +518,6 @@ export function OfficialReportTab({
           </div>
         </section>
 
-        {/* 2. 영역별 사전→사후 진단 도달률 향상 분석 */}
         <section className="mt-7">
           <h3 className="text-base font-bold text-[#0F766E]">
             2. 영역별 사전·사후 진단 도달률 향상 분석
@@ -457,7 +582,6 @@ export function OfficialReportTab({
           </div>
         </section>
 
-        {/* 3. 주요 운영 성과 */}
         <section className="mt-7">
           <h3 className="text-base font-bold text-[#0F766E]">3. 주요 운영 성과</h3>
           {isEditing ? (
@@ -482,7 +606,6 @@ export function OfficialReportTab({
           )}
         </section>
 
-        {/* 4. 익명 우수 지도 사례 */}
         <section className="mt-7">
           <h3 className="text-base font-bold text-[#0F766E]">
             4. 익명 우수 지도 사례 (개인정보 비식별)
@@ -508,7 +631,6 @@ export function OfficialReportTab({
           </div>
         </section>
 
-        {/* 5. 차기 학기 연계 및 개선 방안 */}
         <section className="mt-7">
           <h3 className="text-base font-bold text-[#0F766E]">
             5. 차기 학기 연계 및 운영 개선 계획
@@ -541,6 +663,64 @@ export function OfficialReportTab({
         </footer>
       </article>
 
+      {/* 정산용 출석부·지도일지 .hwpx 패널 */}
+      {logbookPanel}
+
+      {/* 담임교사 전달용 NEIS 기초학력 성장 참고 문구 카드 */}
+      {neisReferenceDrafts.length > 0 && (
+        <section className="no-print mx-auto max-w-4xl rounded-2xl border border-[#DCE5E0] bg-white p-5 shadow-xs">
+          <div className="flex items-center gap-2">
+            <ClipboardList className="h-5 w-5 text-[#0F766E]" />
+            <h3 className="text-base font-bold text-[#17211D]">
+              담임교사 전달용 NEIS 행동특성·교과세특 기초학력 연계 참고 문구
+            </h3>
+          </div>
+          <p className="mt-1 text-xs text-[#4A5A53]">
+            실명·낙인 표현 없이 누적 관찰 사실만으로 구성된 강점 중심 1~2문장 초안입니다.
+          </p>
+          <div className="mt-3 space-y-2">
+            {neisReferenceDrafts.map((item) => {
+              const learner = learnerByCode.get(item.learnerCode);
+              const label =
+                showRealNames && learner
+                  ? `${learner.realName} (${item.learnerCode})`
+                  : item.learnerCode;
+              const copyId = `neis-${item.learnerCode}`;
+              return (
+                <div
+                  key={item.learnerCode}
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#E2EAE5] bg-[#FAFDFB] p-3.5"
+                >
+                  <div className="flex-1 min-w-[240px]">
+                    <div className="text-xs font-bold text-[#0F5132]">
+                      {label} · {item.primaryDomain}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-[#17211D]">{item.sentence}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(copyId, item.sentence)}
+                    className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border border-[#C6D4CD] bg-white px-2.5 text-xs font-semibold text-[#354A42] hover:bg-emerald-50"
+                  >
+                    {copiedKey === copyId ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-700" />
+                        복사됨
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        문구 복사
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* easy-read 학습지 변환기 연계 카드 */}
       {easyReadHandoff.length > 0 && (
         <section className="no-print mx-auto max-w-4xl rounded-2xl border border-[#DCE5E0] bg-white p-5 shadow-xs">
@@ -554,43 +734,46 @@ export function OfficialReportTab({
             주간 메모의 막힌 부분(보완점)을 자동 집계하여 익명 기준 보충 학습지 생성 프롬프트를 준비했습니다.
           </p>
           <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {easyReadHandoff.map((item) => (
-              <div
-                key={item.learnerCode}
-                className="flex flex-col justify-between rounded-xl border border-[#E2EAE5] bg-[#FAFDFB] p-3.5"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#0F5132]">
-                      {item.learnerCode} · {item.primaryDomain}
-                    </span>
-                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
-                      {item.recommendedLevel}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-xs font-medium text-[#17211D]">
-                    {item.suggestedWorksheetTopic}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyEasyRead(item)}
-                  className="mt-3 inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 text-xs font-semibold text-[#354A42] hover:bg-emerald-50"
+            {easyReadHandoff.map((item) => {
+              const copyId = `easy-${item.learnerCode}`;
+              return (
+                <div
+                  key={item.learnerCode}
+                  className="flex flex-col justify-between rounded-xl border border-[#E2EAE5] bg-[#FAFDFB] p-3.5"
                 >
-                  {copiedCode === item.learnerCode ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-700" />
-                      easy-read 프롬프트 복사 완료
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      맞춤 학습지 프롬프트 복사
-                    </>
-                  )}
-                </button>
-              </div>
-            ))}
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0F5132]">
+                        {item.learnerCode} · {item.primaryDomain}
+                      </span>
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                        {item.recommendedLevel}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs font-medium text-[#17211D]">
+                      {item.suggestedWorksheetTopic}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(copyId, item.easyReadPrompt)}
+                    className="mt-3 inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 text-xs font-semibold text-[#354A42] hover:bg-emerald-50"
+                  >
+                    {copiedKey === copyId ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-700" />
+                        easy-read 프롬프트 복사 완료
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        맞춤 학습지 프롬프트 복사
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

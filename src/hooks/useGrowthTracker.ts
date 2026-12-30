@@ -8,6 +8,7 @@ import {
   runGrowthReportPipeline,
   type PipelineProgress,
 } from '../services/gemini/growthReportPipeline';
+import { translateParentLetterBilingual } from '../services/gemini/bilingualLetterService';
 import { loadStoredApiKey, saveStoredApiKey } from '../services/gemini/geminiClient';
 import {
   decryptBackupPayload,
@@ -18,6 +19,11 @@ import {
   auditOutboundGeminiPayload,
   generateLearnerCode,
 } from '../services/privacy/learnerAnonymizer';
+import { mergeWorkspaces } from '../services/privacy/workspaceMerger';
+import {
+  buildNeisReferenceDrafts,
+  computeEarlyWarningSignals,
+} from '../services/stats/earlyWarningEngine';
 import { calculateGroupGrowthStats } from '../services/stats/growthStatsEngine';
 import {
   buildCarriedOverSemester,
@@ -36,6 +42,7 @@ import {
   setActiveSemesterId,
 } from '../services/storage/growthDb';
 import type {
+  BilingualLanguageCode,
   DiagnosticDomain,
   DiagnosticPhase,
   DiagnosticScore,
@@ -51,6 +58,7 @@ import type {
   ReportPresetType,
   SemesterWorkspaceRecord,
   WeeklyMemo,
+  WorkspaceMergePreview,
   WorkspaceSnapshotRecord,
 } from '../types/growthLog';
 
@@ -86,6 +94,7 @@ export function useGrowthTracker() {
 
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [regeneratingCode, setRegeneratingCode] = useState<string | null>(null);
+  const [translatingCode, setTranslatingCode] = useState<string | null>(null);
   const [pipelineProgress, setPipelineProgress] = useState<PipelineProgress | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -184,6 +193,16 @@ export function useGrowthTracker() {
 
   const easyReadHandoff = useMemo(
     () => buildEasyReadHandoff(learners, memos, groupStats),
+    [learners, memos, groupStats],
+  );
+
+  const warningSignals = useMemo(
+    () => computeEarlyWarningSignals({ learners, memos, stats: groupStats }),
+    [learners, memos, groupStats],
+  );
+
+  const neisReferenceDrafts = useMemo(
+    () => buildNeisReferenceDrafts(learners, memos, groupStats),
     [learners, memos, groupStats],
   );
 
@@ -476,6 +495,27 @@ export function useGrowthTracker() {
     [notify],
   );
 
+  const updateWeeklyMemo = useCallback(
+    (
+      memoId: string,
+      patch: Partial<
+        Pick<
+          WeeklyMemo,
+          | 'attendance'
+          | 'durationMinutes'
+          | 'learningContent'
+          | 'achievementPoint'
+          | 'bottleneck'
+          | 'emotionAttitude'
+        >
+      >,
+    ) => {
+      setMemos((prev) => prev.map((m) => (m.id === memoId ? { ...m, ...patch } : m)));
+      notify('주간 지도 메모가 수정되었습니다.');
+    },
+    [notify],
+  );
+
   const deleteWeeklyMemo = useCallback(
     (memoId: string) => {
       setMemos((prev) => prev.filter((m) => m.id !== memoId));
@@ -635,6 +675,39 @@ export function useGrowthTracker() {
     ],
   );
 
+  const translateLetterBilingual = useCallback(
+    async (learnerCode: string, languageCode: BilingualLanguageCode | 'NONE') => {
+      const target = reportPackage?.parentLetters.find((l) => l.learnerCode === learnerCode);
+      if (!target) return;
+      if (languageCode === 'NONE') {
+        updateParentLetter(learnerCode, { ...target, bilingualTranslation: undefined });
+        notify(`${learnerCode} 편지의 이중언어 번역을 해제했습니다.`);
+        return;
+      }
+
+      setTranslatingCode(learnerCode);
+      setErrorMessage(null);
+      try {
+        const translation = await translateParentLetterBilingual({
+          apiKey,
+          letter: target,
+          languageCode,
+        });
+        updateParentLetter(learnerCode, { ...target, bilingualTranslation: translation });
+        notify(
+          `${learnerCode} 편지에 ${translation.languageLabel} 이중언어 번역이 추가되었습니다.`,
+        );
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : '이중언어 번역 생성에 실패했습니다.',
+        );
+      } finally {
+        setTranslatingCode(null);
+      }
+    },
+    [apiKey, notify, reportPackage?.parentLetters, updateParentLetter],
+  );
+
   const loadSampleData = useCallback(() => {
     const sample = buildSampleWorkspace();
     setProgramConfig(sample.programConfig);
@@ -694,8 +767,8 @@ export function useGrowthTracker() {
     [buildCurrentWorkspaceSnapshot],
   );
 
-  const importBackupJson = useCallback(
-    async (rawJsonText: string, password?: string) => {
+  const parseBackupJson = useCallback(
+    async (rawJsonText: string, password?: string): Promise<GrowthWorkspaceData> => {
       let parsed: unknown;
       try {
         parsed = JSON.parse(rawJsonText);
@@ -703,23 +776,55 @@ export function useGrowthTracker() {
         throw new Error('올바른 JSON 백업 파일이 아닙니다.');
       }
 
-      let restored: GrowthWorkspaceData;
       if (isEncryptedBackupEnvelope(parsed)) {
-        restored = await decryptBackupPayload(parsed, password ?? '');
-      } else {
-        const candidate = parsed as GrowthWorkspaceData;
-        if (
-          !candidate ||
-          (candidate.version !== 1 && candidate.version !== 2) ||
-          !Array.isArray(candidate.learners)
-        ) {
-          throw new Error('지원하지 않는 백업 파일 구조입니다.');
-        }
-        restored = candidate;
+        return decryptBackupPayload(parsed, password ?? '');
       }
+      const candidate = parsed as GrowthWorkspaceData;
+      if (
+        !candidate ||
+        (candidate.version !== 1 && candidate.version !== 2) ||
+        !Array.isArray(candidate.learners)
+      ) {
+        throw new Error('지원하지 않는 백업 파일 구조입니다.');
+      }
+      return candidate;
+    },
+    [],
+  );
+
+  const previewMergeBackupJson = useCallback(
+    async (rawJsonText: string, password?: string): Promise<WorkspaceMergePreview> => {
+      const incoming = await parseBackupJson(rawJsonText, password);
+      const { preview } = mergeWorkspaces(getCurrentSemesterRecord(), incoming);
+      return preview;
+    },
+    [getCurrentSemesterRecord, parseBackupJson],
+  );
+
+  const importBackupJson = useCallback(
+    async (
+      rawJsonText: string,
+      password?: string,
+      mode: 'replace' | 'merge' = 'replace',
+    ) => {
+      const restored = await parseBackupJson(rawJsonText, password);
 
       if (learners.length > 0 || memos.length > 0) {
-        await saveAutoSnapshot(getCurrentSemesterRecord(), '백업 복원 직전 자동 스냅샷');
+        await saveAutoSnapshot(
+          getCurrentSemesterRecord(),
+          mode === 'merge' ? '팀 스마트 병합 직전 자동 스냅샷' : '백업 복원 직전 자동 스냅샷',
+        );
+      }
+
+      if (mode === 'merge') {
+        const { merged, preview } = mergeWorkspaces(getCurrentSemesterRecord(), restored);
+        await saveSemesterWorkspace(merged);
+        hydrateFromSemesterRecord(merged);
+        await refreshArchiveLists();
+        notify(
+          `스마트 병합 완료: 신규 학습자 +${preview.newLearnerCount}명, 신규 메모 +${preview.newMemoCount}건(중복 ${preview.duplicateMemoSkippedCount}건 제외).`,
+        );
+        return;
       }
 
       setProgramConfig(restored.programConfig ?? DEFAULT_PROGRAM_CONFIG);
@@ -736,7 +841,16 @@ export function useGrowthTracker() {
         `백업 파일에서 학습자 ${restored.learners.length}명과 지도 기록 ${restored.memos.length}건을 복원했습니다.`,
       );
     },
-    [getCurrentSemesterRecord, learners.length, memos.length, notify, refreshArchiveLists, updatePrivacySettings],
+    [
+      getCurrentSemesterRecord,
+      hydrateFromSemesterRecord,
+      learners.length,
+      memos.length,
+      notify,
+      parseBackupJson,
+      refreshArchiveLists,
+      updatePrivacySettings,
+    ],
   );
 
   return {
@@ -760,6 +874,8 @@ export function useGrowthTracker() {
     reportPackage,
     groupStats,
     easyReadHandoff,
+    warningSignals,
+    neisReferenceDrafts,
     selectedLearner,
     selectedLearnerId: selectedLearner?.id ?? null,
     setSelectedLearnerId,
@@ -774,6 +890,7 @@ export function useGrowthTracker() {
     setApiKey,
     isGenerating,
     regeneratingCode,
+    translatingCode,
     pipelineProgress,
     statusMessage,
     setStatusMessage,
@@ -786,15 +903,18 @@ export function useGrowthTracker() {
     batchUpsertScores,
     addWeeklyMemo,
     batchAddMemos,
+    updateWeeklyMemo,
     deleteWeeklyMemo,
     updateOfficialReport,
     updateParentLetter,
     generateWithGemini,
     generateOfflineDraft,
     regenerateLetterForLearner,
+    translateLetterBilingual,
     loadSampleData,
     resetWorkspace,
     exportBackupJson,
+    previewMergeBackupJson,
     importBackupJson,
   };
 }

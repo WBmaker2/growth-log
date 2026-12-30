@@ -1,8 +1,23 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, Upload, Download, X } from 'lucide-react';
-import { isEncryptedBackupEnvelope } from '../services/privacy/encryptedBackup';
+import {
+  Download,
+  Eye,
+  EyeOff,
+  GitMerge,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
 import { triggerTextDownload } from '../services/export/growthHwpxBuilder';
-import type { DiagnosticDomain, ProgramConfig } from '../types/growthLog';
+import { isEncryptedBackupEnvelope } from '../services/privacy/encryptedBackup';
+import type {
+  DiagnosticDomain,
+  LearnerProfile,
+  ProgramConfig,
+  WorkspaceMergePreview,
+} from '../types/growthLog';
 
 const DOMAINS: DiagnosticDomain[] = ['읽기', '쓰기', '셈하기', '국어', '수학', '영어'];
 
@@ -29,7 +44,6 @@ function useModalDialog(open: boolean, onClose: () => void) {
       onClose();
     };
 
-    // Light-dismiss fallback for browsers without native closedby="any"
     let pressedOutside = false;
     const isOutside = (e: PointerEvent) => {
       const rect = dialog.getBoundingClientRect();
@@ -66,6 +80,7 @@ function useModalDialog(open: boolean, onClose: () => void) {
 interface AddLearnerDialogProps {
   open: boolean;
   nextCode: string;
+  editingLearner?: LearnerProfile | null;
   onClose: () => void;
   onSubmit: (data: {
     realName: string;
@@ -80,6 +95,7 @@ interface AddLearnerDialogProps {
 export function AddLearnerDialog({
   open,
   nextCode,
+  editingLearner,
   onClose,
   onSubmit,
 }: AddLearnerDialogProps) {
@@ -91,6 +107,27 @@ export function AddLearnerDialog({
   const [extraDomains, setExtraDomains] = useState<DiagnosticDomain[]>([]);
   const [cutoffScore, setCutoffScore] = useState(70);
   const [targetGoal, setTargetGoal] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    if (editingLearner) {
+      setRealName(editingLearner.realName);
+      setGradeClass(editingLearner.gradeClass);
+      setPrimaryDomain(editingLearner.primaryDomain);
+      setExtraDomains(
+        (editingLearner.supportDomains ?? []).filter((d) => d !== editingLearner.primaryDomain),
+      );
+      setCutoffScore(editingLearner.cutoffScore);
+      setTargetGoal(editingLearner.targetGoal);
+    } else {
+      setRealName('');
+      setGradeClass('');
+      setPrimaryDomain('읽기');
+      setExtraDomains([]);
+      setCutoffScore(70);
+      setTargetGoal('');
+    }
+  }, [open, editingLearner]);
 
   const toggleExtraDomain = (d: DiagnosticDomain) => {
     setExtraDomains((prev) =>
@@ -110,13 +147,10 @@ export function AddLearnerDialog({
       targetGoal,
       cutoffScore,
     });
-    setRealName('');
-    setGradeClass('');
-    setExtraDomains([]);
-    setTargetGoal('');
-    setCutoffScore(70);
     onClose();
   };
+
+  const activeCode = editingLearner?.code ?? nextCode;
 
   return (
     <dialog
@@ -129,10 +163,10 @@ export function AddLearnerDialog({
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
               <ShieldCheck className="h-3.5 w-3.5" />
-              익명 코드 자동 부여: {nextCode}
+              익명 코드: {activeCode}
             </span>
             <h1 id={titleId} className="mt-2 text-lg font-bold text-[#17211D]">
-              새 학습자 등록 (로컬 전용 명단)
+              {editingLearner ? `${activeCode} 프로필 수정` : '새 학습자 등록 (로컬 전용 명단)'}
             </h1>
           </div>
           <button
@@ -147,7 +181,7 @@ export function AddLearnerDialog({
 
         <p className="mt-2 rounded-lg bg-[#EFF4F1] px-3 py-2 text-xs leading-relaxed text-[#354A42]">
           학생 실명과 학년·반은 이 브라우저의 로컬 저장소(IndexedDB)에만 보관되며, AI 리포트 생성 시에는{' '}
-          <strong>{nextCode}</strong> 익명 코드만 전송됩니다.
+          <strong>{activeCode}</strong> 익명 코드만 전송됩니다.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
@@ -276,7 +310,7 @@ export function AddLearnerDialog({
               type="submit"
               className="min-h-11 rounded-lg bg-[#0F766E] px-5 py-2 text-sm font-semibold text-white hover:bg-[#0D625B]"
             >
-              {nextCode} 등록
+              {editingLearner ? '수정 저장' : `${nextCode} 등록`}
             </button>
           </div>
         </form>
@@ -501,11 +535,25 @@ export function SettingsDialog({
 interface BackupDialogProps {
   open: boolean;
   onClose: () => void;
-  onExport: (password: string, useEncryption: boolean) => Promise<{ fileName: string; content: string }>;
-  onImport: (rawJsonText: string, password?: string) => Promise<void>;
+  onExport: (
+    password: string,
+    useEncryption: boolean,
+  ) => Promise<{ fileName: string; content: string }>;
+  onPreviewMerge: (rawJsonText: string, password?: string) => Promise<WorkspaceMergePreview>;
+  onImport: (
+    rawJsonText: string,
+    password: string | undefined,
+    mode: 'replace' | 'merge',
+  ) => Promise<void>;
 }
 
-export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialogProps) {
+export function BackupDialog({
+  open,
+  onClose,
+  onExport,
+  onPreviewMerge,
+  onImport,
+}: BackupDialogProps) {
   const titleId = useId();
   const dialogRef = useModalDialog(open, onClose);
   const [useEncryption, setUseEncryption] = useState(true);
@@ -514,6 +562,8 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
   const [importFileName, setImportFileName] = useState<string>('');
   const [needsPassword, setNeedsPassword] = useState(false);
   const [importPassword, setImportPassword] = useState('');
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [mergePreview, setMergePreview] = useState<WorkspaceMergePreview | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const handleExport = async (e: React.FormEvent) => {
@@ -539,6 +589,7 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setFeedback(null);
+    setMergePreview(null);
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
@@ -546,9 +597,28 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
     setImportFileName(file.name);
     try {
       const parsed = JSON.parse(text);
-      setNeedsPassword(isEncryptedBackupEnvelope(parsed));
+      const encrypted = isEncryptedBackupEnvelope(parsed);
+      setNeedsPassword(encrypted);
+      if (!encrypted) {
+        const preview = await onPreviewMerge(text);
+        setMergePreview(preview);
+      }
     } catch {
       setNeedsPassword(false);
+    }
+  };
+
+  const handleCheckMergePreview = async () => {
+    if (!importFileText) return;
+    setFeedback(null);
+    try {
+      const preview = await onPreviewMerge(importFileText, importPassword);
+      setMergePreview(preview);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : '병합 미리보기에 실패했습니다.',
+      });
     }
   };
 
@@ -557,10 +627,11 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
     if (!importFileText) return;
     setFeedback(null);
     try {
-      await onImport(importFileText, importPassword);
+      await onImport(importFileText, importPassword, importMode);
       setImportFileText(null);
       setImportFileName('');
       setImportPassword('');
+      setMergePreview(null);
       onClose();
     } catch (err) {
       setFeedback({
@@ -576,15 +647,15 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className="w-[min(540px,94vw)] rounded-2xl border border-[#DCE5E0] bg-white p-6 shadow-2xl">
+      <div className="w-[min(580px,94vw)] max-h-[88dvh] overflow-y-auto rounded-2xl border border-[#DCE5E0] bg-white p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
               <Lock className="h-3.5 w-3.5" />
-              Web Crypto AES-GCM 256-bit
+              Web Crypto AES-GCM 256-bit · 팀 스마트 병합 지원
             </span>
             <h1 id={titleId} className="mt-2 text-lg font-bold text-[#17211D]">
-              암호화 백업 내보내기 및 복원
+              암호화 백업 내보내기 · 복원 & 팀 협업 병합
             </h1>
           </div>
           <button
@@ -603,8 +674,8 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
             aria-live="polite"
             className={`mt-3 rounded-lg px-3 py-2 text-sm ${
               feedback.type === 'ok'
-                ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
-                : 'bg-rose-50 text-rose-900 border border-rose-200'
+                ? 'border border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border border-rose-200 bg-rose-50 text-rose-900'
             }`}
           >
             {feedback.text}
@@ -618,7 +689,7 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
           >
             <h2 className="flex items-center gap-2 text-sm font-bold text-[#17211D]">
               <Download className="h-4 w-4 text-[#0F766E]" />
-              1. 현재 1학기 누적 데이터 백업 내보내기
+              1. 현재 학기 누적 데이터 백업 / 튜터 기록 내보내기
             </h2>
             <div className="flex items-center gap-2">
               <input
@@ -643,7 +714,7 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
                   autoComplete="new-password"
                   required
                   minLength={4}
-                  placeholder="백업 복원 시 사용할 비밀번호 입력"
+                  placeholder="백업 복원·병합 시 사용할 비밀번호 입력"
                   value={exportPassword}
                   onChange={(e) => setExportPassword(e.target.value)}
                   className="mt-1 min-h-11 w-full rounded-lg border border-[#C6D4CD] bg-white px-3 py-2 text-base"
@@ -664,8 +735,48 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
           >
             <h2 className="flex items-center gap-2 text-sm font-bold text-[#17211D]">
               <Upload className="h-4 w-4 text-[#0F766E]" />
-              2. 백업 파일에서 복원하기
+              2. 백업 복원 또는 튜터·동료 교사 기록 스마트 병합
             </h2>
+
+            <fieldset className="flex gap-2">
+              <legend className="sr-only">불러오기 방식</legend>
+              <label
+                className={`flex min-h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-bold ${
+                  importMode === 'merge'
+                    ? 'border-[#0F766E] bg-emerald-50 text-[#0F5132]'
+                    : 'border-[#DCE5E0] bg-white text-[#4A5A53]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="importMode"
+                  value="merge"
+                  checked={importMode === 'merge'}
+                  onChange={() => setImportMode('merge')}
+                  className="sr-only"
+                />
+                <GitMerge className="h-3.5 w-3.5" />
+                스마트 병합 (팀 협업·중복 제거)
+              </label>
+              <label
+                className={`flex min-h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-bold ${
+                  importMode === 'replace'
+                    ? 'border-amber-500 bg-amber-50 text-amber-950'
+                    : 'border-[#DCE5E0] bg-white text-[#4A5A53]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="importMode"
+                  value="replace"
+                  checked={importMode === 'replace'}
+                  onChange={() => setImportMode('replace')}
+                  className="sr-only"
+                />
+                전체 덮어쓰기 (복원)
+              </label>
+            </fieldset>
+
             <div>
               <label htmlFor="backup-file-input" className="block text-xs font-medium text-[#4A5A53]">
                 백업 JSON 파일 선택
@@ -684,29 +795,62 @@ export function BackupDialog({ open, onClose, onExport, onImport }: BackupDialog
                 </p>
               )}
             </div>
+
             {needsPassword && (
               <div>
                 <label htmlFor="import-password" className="block text-xs font-medium text-[#4A5A53]">
                   복호화 비밀번호
                 </label>
-                <input
-                  id="import-password"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  placeholder="백업 시 설정한 비밀번호 입력"
-                  value={importPassword}
-                  onChange={(e) => setImportPassword(e.target.value)}
-                  className="mt-1 min-h-11 w-full rounded-lg border border-[#C6D4CD] px-3 py-2 text-base"
-                />
+                <div className="mt-1 flex gap-2">
+                  <input
+                    id="import-password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    placeholder="백업 시 설정한 비밀번호 입력"
+                    value={importPassword}
+                    onChange={(e) => setImportPassword(e.target.value)}
+                    className="min-h-11 flex-1 rounded-lg border border-[#C6D4CD] px-3 py-2 text-base"
+                  />
+                  {importMode === 'merge' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckMergePreview()}
+                      className="min-h-11 rounded-lg border border-[#C6D4CD] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0F5132] hover:bg-emerald-50"
+                    >
+                      미리보기
+                    </button>
+                  )}
+                </div>
               </div>
             )}
+
+            {importMode === 'merge' && mergePreview && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-950">
+                <div className="font-bold">스마트 병합 미리보기 ({mergePreview.incomingSemesterLabel})</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  <li>
+                    기존 학습자 매칭 {mergePreview.matchedLearnerCount}명 / 신규 추가{' '}
+                    {mergePreview.newLearnerCount}명
+                  </li>
+                  <li>
+                    신규 주간 메모 +{mergePreview.newMemoCount}건 (중복 자동 제외{' '}
+                    {mergePreview.duplicateMemoSkippedCount}건)
+                  </li>
+                  <li>
+                    진단 점수 신규 +{mergePreview.newScoreCount}건 / 최신 갱신{' '}
+                    {mergePreview.updatedScoreCount}건
+                  </li>
+                </ul>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={!importFileText}
               className="min-h-11 w-full rounded-lg border border-[#0F766E] px-4 py-2 text-sm font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              선택한 백업 복원
+              {importMode === 'merge' ? '현재 학기에 스마트 병합 실행' : '선택한 백업으로 전체 복원'}
             </button>
           </form>
         </div>

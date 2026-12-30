@@ -42,6 +42,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           react: ['react', 'react-dom'],
+          icons: ['lucide-react'],
           genai: ['@google/genai'],
           export: ['jszip', 'zod', 'idb'],
         },

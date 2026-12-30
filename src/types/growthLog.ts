@@ -11,6 +11,58 @@ export type ReportPresetType =
 
 export type ParentLetterTone = 'warm_elementary' | 'calm_upper' | 'formal_notice';
 
+export type BilingualLanguageCode = 'vi' | 'zh-CN' | 'en' | 'ja' | 'ru' | 'mn' | 'tl';
+
+export interface BilingualLetterTranslation {
+  languageCode: BilingualLanguageCode;
+  languageLabel: string;
+  greeting: string;
+  openingMessage: string;
+  observedMoments: string[];
+  semesterProgressSummary: string;
+  homeEncouragementTip: string;
+  closingMessage: string;
+  translatedByModel: string;
+}
+
+export type EarlyWarningKind =
+  | 'consecutive_absence'
+  | 'low_attendance'
+  | 'score_plateau'
+  | 'near_cutoff_opportunity'
+  | 'stale_record';
+
+export interface EarlyWarningSignal {
+  learnerId: string;
+  learnerCode: string;
+  kind: EarlyWarningKind;
+  severity: 'alert' | 'watch' | 'opportunity';
+  title: string;
+  detail: string;
+}
+
+export interface HwpxLogbookExportOptions {
+  monthFilter: string; // 'ALL' 또는 'YYYY-MM'
+  includeRealNames: boolean;
+  includeSignatureBox: boolean;
+}
+
+export interface NeisReferenceDraft {
+  learnerCode: string;
+  primaryDomain: DiagnosticDomain;
+  sentence: string;
+}
+
+export interface WorkspaceMergePreview {
+  incomingSemesterLabel: string;
+  matchedLearnerCount: number;
+  newLearnerCount: number;
+  newMemoCount: number;
+  duplicateMemoSkippedCount: number;
+  newScoreCount: number;
+  updatedScoreCount: number;
+}
+
 export interface ProgramConfig {
   programName: string;
   schoolName: string;
@@ -176,6 +228,7 @@ export interface ParentLetterDraft {
   semesterProgressSummary: string;
   homeEncouragementTip: string;
   closingMessage: string;
+  bilingualTranslation?: BilingualLetterTranslation;
 }
 
 export interface EasyReadHandoffItem {

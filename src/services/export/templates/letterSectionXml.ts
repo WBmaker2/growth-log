@@ -141,9 +141,29 @@ export function buildParentLettersSectionXml(
     const progressSummary = hydrate(letter.semesterProgressSummary);
     const homeTip = hydrate(letter.homeEncouragementTip);
     const closing = hydrate(letter.closingMessage);
+    const bilingual = letter.bilingualTranslation;
 
     blocks.push(createParagraphXml(greeting, { id: paraId++, paraPrIDRef: 3, charPrIDRef: 2 }));
+    if (bilingual) {
+      blocks.push(
+        createParagraphXml(`[${bilingual.languageLabel}] ${hydrate(bilingual.greeting)}`, {
+          id: paraId++,
+          paraPrIDRef: 0,
+          charPrIDRef: 5,
+        }),
+      );
+    }
+
     blocks.push(createParagraphXml(opening, { id: paraId++, paraPrIDRef: 0, charPrIDRef: 0 }));
+    if (bilingual) {
+      blocks.push(
+        createParagraphXml(hydrate(bilingual.openingMessage), {
+          id: paraId++,
+          paraPrIDRef: 0,
+          charPrIDRef: 5,
+        }),
+      );
+    }
 
     blocks.push(
       createParagraphXml('■ 이번 학기 교실에서 반짝였던 성장 순간', {
@@ -160,6 +180,15 @@ export function buildParentLettersSectionXml(
           charPrIDRef: 0,
         }),
       );
+      if (bilingual?.observedMoments[mIdx]) {
+        blocks.push(
+          createParagraphXml(`   ↳ ${hydrate(bilingual.observedMoments[mIdx])}`, {
+            id: paraId++,
+            paraPrIDRef: 4,
+            charPrIDRef: 5,
+          }),
+        );
+      }
     });
 
     blocks.push(
@@ -176,6 +205,15 @@ export function buildParentLettersSectionXml(
         charPrIDRef: 0,
       }),
     );
+    if (bilingual) {
+      blocks.push(
+        createParagraphXml(hydrate(bilingual.semesterProgressSummary), {
+          id: paraId++,
+          paraPrIDRef: 0,
+          charPrIDRef: 5,
+        }),
+      );
+    }
 
     blocks.push(
       createParagraphXml('■ 가정에서 함께해 주시면 좋은 하루 5분 격려 팁', {
@@ -185,8 +223,26 @@ export function buildParentLettersSectionXml(
       }),
     );
     blocks.push(createParagraphXml(homeTip, { id: paraId++, paraPrIDRef: 0, charPrIDRef: 0 }));
+    if (bilingual) {
+      blocks.push(
+        createParagraphXml(hydrate(bilingual.homeEncouragementTip), {
+          id: paraId++,
+          paraPrIDRef: 0,
+          charPrIDRef: 5,
+        }),
+      );
+    }
 
     blocks.push(createParagraphXml(closing, { id: paraId++, paraPrIDRef: 0, charPrIDRef: 0 }));
+    if (bilingual) {
+      blocks.push(
+        createParagraphXml(hydrate(bilingual.closingMessage), {
+          id: paraId++,
+          paraPrIDRef: 0,
+          charPrIDRef: 5,
+        }),
+      );
+    }
     blocks.push(
       createParagraphXml(
         `${dateStamp}  ${programConfig.schoolName} ${programConfig.instructorName} 올림`,
