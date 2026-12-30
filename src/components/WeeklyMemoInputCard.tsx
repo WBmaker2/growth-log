@@ -31,6 +31,7 @@ interface WeeklyMemoInputCardProps {
   learner: LearnerProfile;
   allLearners: LearnerProfile[];
   learnerScores: DiagnosticScore[];
+  customBlockedTerms?: string[];
   latestBottleneck?: string | null;
   nextWeekNumber: number;
   showRealNames: boolean;
@@ -50,6 +51,7 @@ export function WeeklyMemoInputCard({
   learner,
   allLearners,
   learnerScores,
+  customBlockedTerms = [],
   latestBottleneck,
   nextWeekNumber,
   showRealNames,
@@ -101,8 +103,9 @@ export function WeeklyMemoInputCard({
   const redactionContext = useMemo(
     () => ({
       studentNames: allLearners.map((l) => ({ realName: l.realName, code: l.code })),
+      customBlockedTerms,
     }),
-    [allLearners],
+    [allLearners, customBlockedTerms],
   );
 
   const piiScan = useMemo(
@@ -195,6 +198,11 @@ export function WeeklyMemoInputCard({
           <p className="mt-0.5 text-xs text-[#4A5A53]">
             목표: {learner.targetGoal} (도달 기준선 {learner.cutoffScore}점)
           </p>
+          {learner.previousSemesterNote && (
+            <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-900 border border-teal-200">
+              이전 학기 이관 참고: {learner.previousSemesterNote}
+            </p>
+          )}
         </div>
         <button
           type="button"

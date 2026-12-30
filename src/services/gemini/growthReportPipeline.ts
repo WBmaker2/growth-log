@@ -241,6 +241,7 @@ export async function runGrowthReportPipeline(params: {
   learners: LearnerProfile[];
   scores: DiagnosticScore[];
   memos: WeeklyMemo[];
+  customBlockedTerms?: string[];
   presetType?: ReportPresetType;
   letterTone?: ParentLetterTone;
   onProgress?: (progress: PipelineProgress) => void;
@@ -251,6 +252,7 @@ export async function runGrowthReportPipeline(params: {
     learners,
     scores,
     memos,
+    customBlockedTerms = [],
     presetType = 'dodream_result',
     letterTone = 'warm_elementary',
     onProgress,
@@ -266,7 +268,12 @@ export async function runGrowthReportPipeline(params: {
   });
 
   const verifiedStats = calculateGroupGrowthStats(learners, scores, memos);
-  const anonymizedPayloads = buildAnonymizedLearnerPayloads(learners, scores, memos);
+  const anonymizedPayloads = buildAnonymizedLearnerPayloads(
+    learners,
+    scores,
+    memos,
+    customBlockedTerms,
+  );
   const presetMeta = REPORT_PRESET_META[presetType];
   const toneMeta = LETTER_TONE_META[letterTone];
 
@@ -425,17 +432,33 @@ export async function regenerateSingleParentLetter(params: {
   allLearners: LearnerProfile[];
   scores: DiagnosticScore[];
   memos: WeeklyMemo[];
+  customBlockedTerms?: string[];
   tone: ParentLetterTone;
   extraRequest?: string;
 }): Promise<ParentLetterDraft> {
-  const { apiKey, programConfig, learner, allLearners, scores, memos, tone, extraRequest } = params;
+  const {
+    apiKey,
+    programConfig,
+    learner,
+    allLearners,
+    scores,
+    memos,
+    customBlockedTerms = [],
+    tone,
+    extraRequest,
+  } = params;
   const stats = calculateGroupGrowthStats(allLearners, scores, memos);
 
   if (!apiKey?.trim()) {
     return buildLocalFallbackLetter(learner, stats, memos, tone, extraRequest);
   }
 
-  const anonymizedSingle = buildAnonymizedLearnerPayloads([learner], scores, memos)[0];
+  const anonymizedSingle = buildAnonymizedLearnerPayloads(
+    [learner],
+    scores,
+    memos,
+    customBlockedTerms,
+  )[0];
   const learnerStat = stats.learnerStats.find((s) => s.learnerId === learner.id);
   const toneMeta = LETTER_TONE_META[tone];
   const ai = createGeminiClient(apiKey);

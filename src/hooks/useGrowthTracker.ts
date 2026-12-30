@@ -14,13 +14,26 @@ import {
   encryptBackupPayload,
   isEncryptedBackupEnvelope,
 } from '../services/privacy/encryptedBackup';
-import { generateLearnerCode } from '../services/privacy/learnerAnonymizer';
+import {
+  auditOutboundGeminiPayload,
+  generateLearnerCode,
+} from '../services/privacy/learnerAnonymizer';
 import { calculateGroupGrowthStats } from '../services/stats/growthStatsEngine';
 import {
+  buildCarriedOverSemester,
   clearWorkspaceDb,
+  createEmptySemesterRecord,
+  DEFAULT_PRIVACY_SETTINGS,
   DEFAULT_PROGRAM_CONFIG,
-  loadWorkspaceFromDb,
-  saveWorkspaceToDb,
+  deleteSemesterWorkspace,
+  getActiveSemesterId,
+  listAutoSnapshots,
+  listSemesterWorkspaces,
+  loadPrivacySettings,
+  saveAutoSnapshot,
+  savePrivacySettings,
+  saveSemesterWorkspace,
+  setActiveSemesterId,
 } from '../services/storage/growthDb';
 import type {
   DiagnosticDomain,
@@ -30,11 +43,15 @@ import type {
   GrowthWorkspaceData,
   LearnerProfile,
   OfficialReportDraft,
+  OutboundPayloadAuditReport,
   ParentLetterDraft,
   ParentLetterTone,
+  PrivacySettings,
   ProgramConfig,
   ReportPresetType,
+  SemesterWorkspaceRecord,
   WeeklyMemo,
+  WorkspaceSnapshotRecord,
 } from '../types/growthLog';
 
 function createId(prefix: string): string {
@@ -46,6 +63,13 @@ function createId(prefix: string): string {
 
 export function useGrowthTracker() {
   const [isLoaded, setIsLoaded] = useState(false);
+  const [activeSemesterId, setActiveSemesterIdState] = useState<string>('sem-default');
+  const [semesters, setSemesters] = useState<SemesterWorkspaceRecord[]>([]);
+  const [snapshots, setSnapshots] = useState<WorkspaceSnapshotRecord[]>([]);
+  const [privacySettings, setPrivacySettingsState] = useState<PrivacySettings>(
+    DEFAULT_PRIVACY_SETTINGS,
+  );
+
   const [programConfig, setProgramConfig] = useState<ProgramConfig>(DEFAULT_PROGRAM_CONFIG);
   const [learners, setLearners] = useState<LearnerProfile[]>([]);
   const [scores, setScores] = useState<DiagnosticScore[]>([]);
@@ -66,51 +90,92 @@ export function useGrowthTracker() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const hydrateFromSemesterRecord = useCallback((record: SemesterWorkspaceRecord) => {
+    setActiveSemesterIdState(record.semesterId);
+    setProgramConfig(record.programConfig ?? DEFAULT_PROGRAM_CONFIG);
+    setLearners(record.learners ?? []);
+    setScores(record.scores ?? []);
+    setMemos(record.memos ?? []);
+    setReportPackage(record.reportPackage ?? null);
+    if (record.reportPackage?.presetType) {
+      setReportPreset(record.reportPackage.presetType);
+    }
+    setSelectedLearnerId(record.learners?.[0]?.id ?? null);
+  }, []);
+
+  const refreshArchiveLists = useCallback(async () => {
+    const [allSems, allSnaps] = await Promise.all([
+      listSemesterWorkspaces(),
+      listAutoSnapshots(),
+    ]);
+    setSemesters(allSems);
+    setSnapshots(allSnaps);
+  }, []);
+
+  // 초기 IndexedDB v2 로드 (v1 데이터 자동 마이그레이션 포함)
   useEffect(() => {
     let cancelled = false;
     const storedKey = loadStoredApiKey();
     setApiKeyState(storedKey.apiKey);
     setPersistApiKey(storedKey.persistInLocal);
 
-    loadWorkspaceFromDb()
-      .then((saved) => {
+    Promise.all([
+      listSemesterWorkspaces(),
+      getActiveSemesterId(),
+      listAutoSnapshots(),
+      loadPrivacySettings(),
+    ])
+      .then(async ([allSems, savedActiveId, allSnaps, savedPrivacy]) => {
         if (cancelled) return;
-        if (saved) {
-          setProgramConfig(saved.programConfig ?? DEFAULT_PROGRAM_CONFIG);
-          setLearners(saved.learners ?? []);
-          setScores(saved.scores ?? []);
-          setMemos(saved.memos ?? []);
-          setReportPackage(saved.reportPackage ?? null);
-          if (saved.reportPackage?.presetType) {
-            setReportPreset(saved.reportPackage.presetType);
-          }
-          setSelectedLearnerId(saved.learners?.[0]?.id ?? null);
+        setPrivacySettingsState(savedPrivacy);
+        setSnapshots(allSnaps);
+
+        if (allSems.length === 0) {
+          const initial = createEmptySemesterRecord();
+          await saveSemesterWorkspace(initial);
+          if (cancelled) return;
+          setSemesters([initial]);
+          hydrateFromSemesterRecord(initial);
+        } else {
+          setSemesters(allSems);
+          const target =
+            allSems.find((s) => s.semesterId === savedActiveId) ?? allSems[0];
+          hydrateFromSemesterRecord(target);
         }
         setIsLoaded(true);
       })
       .catch((err) => {
         if (cancelled) return;
-        console.error('IndexedDB 로드 실패:', err);
+        console.error('IndexedDB v2 로드 실패:', err);
         setIsLoaded(true);
       });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hydrateFromSemesterRecord]);
 
+  // 현재 활성 학기 변경 사항 자동 영구 저장
   useEffect(() => {
     if (!isLoaded) return;
-    saveWorkspaceToDb({
+    const currentRecord: SemesterWorkspaceRecord = {
+      semesterId: activeSemesterId,
+      label: programConfig.semester || '2026학년도 1학기',
+      updatedAt: new Date().toISOString(),
       programConfig,
       learners,
       scores,
       memos,
       reportPackage,
-    }).catch((err) => {
-      console.error('IndexedDB 저장 실패:', err);
-    });
-  }, [isLoaded, programConfig, learners, scores, memos, reportPackage]);
+    };
+
+    saveSemesterWorkspace(currentRecord)
+      .then(() => listSemesterWorkspaces())
+      .then((all) => setSemesters(all))
+      .catch((err) => {
+        console.error('IndexedDB 학기 저장 실패:', err);
+      });
+  }, [isLoaded, activeSemesterId, programConfig, learners, scores, memos, reportPackage]);
 
   const groupStats = useMemo(
     () => calculateGroupGrowthStats(learners, scores, memos),
@@ -137,6 +202,107 @@ export function useGrowthTracker() {
     setPersistApiKey(persist);
     saveStoredApiKey(nextKey, persist);
   }, []);
+
+  const updatePrivacySettings = useCallback((next: PrivacySettings) => {
+    setPrivacySettingsState(next);
+    void savePrivacySettings(next);
+  }, []);
+
+  const getCurrentSemesterRecord = useCallback((): SemesterWorkspaceRecord => {
+    return {
+      semesterId: activeSemesterId,
+      label: programConfig.semester || '2026학년도 1학기',
+      updatedAt: new Date().toISOString(),
+      programConfig,
+      learners,
+      scores,
+      memos,
+      reportPackage,
+    };
+  }, [activeSemesterId, learners, memos, programConfig, reportPackage, scores]);
+
+  const buildOutboundAuditReport = useCallback((): OutboundPayloadAuditReport => {
+    return auditOutboundGeminiPayload({
+      programConfig,
+      verifiedStats: groupStats,
+      learners,
+      scores,
+      memos,
+      customBlockedTerms: privacySettings.customBlockedTerms,
+    });
+  }, [groupStats, learners, memos, privacySettings.customBlockedTerms, programConfig, scores]);
+
+  // --- 다학기 아카이브 · 차기 학기 이관 · 자동 스냅샷 복구 ---
+
+  const switchSemester = useCallback(
+    async (semesterId: string) => {
+      const target = semesters.find((s) => s.semesterId === semesterId);
+      if (!target) return;
+      await setActiveSemesterId(semesterId);
+      hydrateFromSemesterRecord(target);
+      notify(`'${target.label}' 학기 아카이브로 전환했습니다.`);
+    },
+    [hydrateFromSemesterRecord, notify, semesters],
+  );
+
+  const createNewSemester = useCallback(
+    async (label: string) => {
+      const created = createEmptySemesterRecord(
+        label,
+        programConfig.schoolName,
+        programConfig.instructorName,
+      );
+      await saveSemesterWorkspace(created);
+      await refreshArchiveLists();
+      hydrateFromSemesterRecord(created);
+      notify(`새 학기 아카이브 '${created.label}'를 생성했습니다.`);
+    },
+    [hydrateFromSemesterRecord, notify, programConfig.instructorName, programConfig.schoolName, refreshArchiveLists],
+  );
+
+  const deleteSemester = useCallback(
+    async (semesterId: string) => {
+      if (semesterId === activeSemesterId) return;
+      await deleteSemesterWorkspace(semesterId);
+      await refreshArchiveLists();
+      notify('선택한 학기 아카이브를 삭제했습니다.');
+    },
+    [activeSemesterId, notify, refreshArchiveLists],
+  );
+
+  const carryOverToNextSemester = useCallback(
+    async (targetSemesterLabel: string, selectedIds: string[]) => {
+      const current = getCurrentSemesterRecord();
+      await saveAutoSnapshot(current, `'${targetSemesterLabel}' 이관 직전 자동 백업`);
+      const nextSemester = buildCarriedOverSemester({
+        source: current,
+        sourceStats: groupStats,
+        targetSemesterLabel,
+        selectedLearnerIds: selectedIds,
+      });
+      await saveSemesterWorkspace(nextSemester);
+      await refreshArchiveLists();
+      hydrateFromSemesterRecord(nextSemester);
+      notify(
+        `${nextSemester.learners.length}명의 학습자를 '${nextSemester.label}'로 이관했습니다. (이전 학기 기록은 아카이브에 보관됨)`,
+      );
+    },
+    [getCurrentSemesterRecord, groupStats, hydrateFromSemesterRecord, notify, refreshArchiveLists],
+  );
+
+  const restoreSnapshot = useCallback(
+    async (snapshotId: string) => {
+      const snap = snapshots.find((s) => s.snapshotId === snapshotId);
+      if (!snap) return;
+      await saveSemesterWorkspace(snap.data);
+      await refreshArchiveLists();
+      hydrateFromSemesterRecord(snap.data);
+      notify(`스냅샷(${snap.semesterLabel} · ${snap.reason}) 시점으로 복구했습니다.`);
+    },
+    [hydrateFromSemesterRecord, notify, refreshArchiveLists, snapshots],
+  );
+
+  // --- 학습자 / 점수 / 주간 메모 CRUD ---
 
   const addLearner = useCallback(
     (input: {
@@ -359,6 +525,7 @@ export function useGrowthTracker() {
           learners,
           scores,
           memos,
+          customBlockedTerms: privacySettings.customBlockedTerms,
           presetType: activePreset,
           letterTone,
           onProgress: setPipelineProgress,
@@ -380,7 +547,17 @@ export function useGrowthTracker() {
         setPipelineProgress(null);
       }
     },
-    [apiKey, learners, letterTone, memos, notify, programConfig, reportPreset, scores],
+    [
+      apiKey,
+      learners,
+      letterTone,
+      memos,
+      notify,
+      privacySettings.customBlockedTerms,
+      programConfig,
+      reportPreset,
+      scores,
+    ],
   );
 
   const generateOfflineDraft = useCallback(
@@ -429,6 +606,7 @@ export function useGrowthTracker() {
           allLearners: learners,
           scores,
           memos,
+          customBlockedTerms: privacySettings.customBlockedTerms,
           tone,
           extraRequest,
         });
@@ -445,7 +623,16 @@ export function useGrowthTracker() {
         setRegeneratingCode(null);
       }
     },
-    [apiKey, learners, memos, notify, programConfig, scores, updateParentLetter],
+    [
+      apiKey,
+      learners,
+      memos,
+      notify,
+      privacySettings.customBlockedTerms,
+      programConfig,
+      scores,
+      updateParentLetter,
+    ],
   );
 
   const loadSampleData = useCallback(() => {
@@ -460,27 +647,30 @@ export function useGrowthTracker() {
   }, [notify]);
 
   const resetWorkspace = useCallback(async () => {
+    if (learners.length > 0 || memos.length > 0) {
+      await saveAutoSnapshot(getCurrentSemesterRecord(), '초기화 직전 자동 스냅샷');
+    }
     await clearWorkspaceDb();
-    setProgramConfig({ ...DEFAULT_PROGRAM_CONFIG });
-    setLearners([]);
-    setScores([]);
-    setMemos([]);
-    setReportPackage(null);
-    setSelectedLearnerId(null);
-    notify('로컬 저장소를 초기화했습니다.');
-  }, [notify]);
+    const fresh = createEmptySemesterRecord();
+    await saveSemesterWorkspace(fresh);
+    await refreshArchiveLists();
+    hydrateFromSemesterRecord(fresh);
+    notify('현재 학기를 초기화했습니다. (직전 상태는 학기 아카이브 → 자동 스냅샷에서 복구 가능)');
+  }, [getCurrentSemesterRecord, hydrateFromSemesterRecord, learners.length, memos.length, notify, refreshArchiveLists]);
 
   const buildCurrentWorkspaceSnapshot = useCallback((): GrowthWorkspaceData => {
     return {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
+      semesterId: activeSemesterId,
       programConfig,
       learners,
       scores,
       memos,
       reportPackage,
+      privacySettings,
     };
-  }, [learners, memos, programConfig, reportPackage, scores]);
+  }, [activeSemesterId, learners, memos, privacySettings, programConfig, reportPackage, scores]);
 
   const exportBackupJson = useCallback(
     async (
@@ -518,10 +708,18 @@ export function useGrowthTracker() {
         restored = await decryptBackupPayload(parsed, password ?? '');
       } else {
         const candidate = parsed as GrowthWorkspaceData;
-        if (!candidate || candidate.version !== 1 || !Array.isArray(candidate.learners)) {
+        if (
+          !candidate ||
+          (candidate.version !== 1 && candidate.version !== 2) ||
+          !Array.isArray(candidate.learners)
+        ) {
           throw new Error('지원하지 않는 백업 파일 구조입니다.');
         }
         restored = candidate;
+      }
+
+      if (learners.length > 0 || memos.length > 0) {
+        await saveAutoSnapshot(getCurrentSemesterRecord(), '백업 복원 직전 자동 스냅샷');
       }
 
       setProgramConfig(restored.programConfig ?? DEFAULT_PROGRAM_CONFIG);
@@ -529,16 +727,31 @@ export function useGrowthTracker() {
       setScores(restored.scores ?? []);
       setMemos(restored.memos ?? []);
       setReportPackage(restored.reportPackage ?? null);
+      if (restored.privacySettings) {
+        updatePrivacySettings(restored.privacySettings);
+      }
       setSelectedLearnerId(restored.learners?.[0]?.id ?? null);
+      await refreshArchiveLists();
       notify(
         `백업 파일에서 학습자 ${restored.learners.length}명과 지도 기록 ${restored.memos.length}건을 복원했습니다.`,
       );
     },
-    [notify],
+    [getCurrentSemesterRecord, learners.length, memos.length, notify, refreshArchiveLists, updatePrivacySettings],
   );
 
   return {
     isLoaded,
+    activeSemesterId,
+    semesters,
+    snapshots,
+    privacySettings,
+    updatePrivacySettings,
+    buildOutboundAuditReport,
+    switchSemester,
+    createNewSemester,
+    deleteSemester,
+    carryOverToNextSemester,
+    restoreSnapshot,
     programConfig,
     setProgramConfig,
     learners,

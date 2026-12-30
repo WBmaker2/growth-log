@@ -6,6 +6,10 @@ const EMAIL_REGEX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const GUARDIAN_NAME_REGEX =
   /(어머니|어머님|아버지|아버님|모친|부친|보호자|할머니|할아버지)\s*([가-힣]{2,4})(?=\s|님|씨|과|와|께서|께|이|가|은|는|을|를|,|\.|$)/g;
 
+// 도로명 주소 / 아파트 동·호수 패턴
+const STREET_ADDRESS_REGEX =
+  /(?:[가-힣]{2,10}(?:로|길)\s*\d{1,4}(?:-\d{1,4})?|[가-힣A-Za-z0-9]{2,12}아파트\s*\d{1,4}동(?:\s*\d{1,4}호)?)/g;
+
 const SENSITIVE_FAMILY_KEYWORDS = [
   '기초생활수급',
   '차상위',
@@ -29,18 +33,32 @@ const SENSITIVE_FAMILY_KEYWORDS = [
   '생활고',
 ] as const;
 
+const SENSITIVE_INSTITUTION_KEYWORDS = [
+  '소아정신과',
+  '정신건강의학과',
+  '아동발달센터',
+  '청소년상담복지센터',
+  '지역아동센터',
+  '드림스타트',
+  '위센터',
+  'Wee센터',
+  '종합사회복지관',
+] as const;
+
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export interface RedactionContext {
   studentNames?: Array<{ realName: string; code: string }>;
+  customBlockedTerms?: string[];
 }
 
 /**
- * 주간 지도 메모 및 진단 비고 전송 전 Strict Zero-PII 탐지 및 마스킹
- * - 등록된 학습자 실명 → 익명 코드(학습자 A 등)로 치환 및 차단 경고
- * - 전화번호, 주민등록번호, 이메일, 보호자 실명, 민감 가정사·진단 키워드 탐지 및 비식별 치환
+ * 주간 지도 메모 및 진단 비고 전송 전 Strict Zero-PII v2 탐지 및 마스킹
+ * - 등록된 학습자 실명 → 익명 코드(학습자 A 등)로 치환
+ * - 교사 커스텀 비식별 단어장(또래 친구 실명, 특정 병원·센터명 등) 차단
+ * - 전화번호, 주민등록번호, 이메일, 보호자 실명, 도로명·아파트 주소, 민감 기관·가정사 키워드 탐지 및 치환
  */
 export function redactPiiText(rawText: string, context: RedactionContext = {}): PiiRedactionResult {
   if (!rawText) {
@@ -78,7 +96,26 @@ export function redactPiiText(rawText: string, context: RedactionContext = {}): 
     }
   }
 
-  // 2. 주민등록번호
+  // 2. 교사 커스텀 비식별 단어장
+  const sortedCustom = [...(context.customBlockedTerms ?? [])]
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2)
+    .sort((a, b) => b.length - a.length);
+
+  for (const term of sortedCustom) {
+    const pattern = new RegExp(escapeRegex(term), 'gi');
+    if (pattern.test(sanitizedText)) {
+      pushFinding({
+        category: 'custom_term',
+        matchedText: term,
+        label: `커스텀 비식별 지정어('${term}') 탐지`,
+        severity: 'block',
+      });
+      sanitizedText = sanitizedText.replace(pattern, '[비식별 제외]');
+    }
+  }
+
+  // 3. 주민등록번호
   sanitizedText = sanitizedText.replace(RRN_REGEX, (match) => {
     pushFinding({
       category: 'rrn',
@@ -89,7 +126,7 @@ export function redactPiiText(rawText: string, context: RedactionContext = {}): 
     return '[민감번호 삭제]';
   });
 
-  // 3. 연락처(전화번호)
+  // 4. 연락처(전화번호)
   sanitizedText = sanitizedText.replace(PHONE_REGEX, (match) => {
     pushFinding({
       category: 'phone',
@@ -100,7 +137,7 @@ export function redactPiiText(rawText: string, context: RedactionContext = {}): 
     return '[연락처 삭제]';
   });
 
-  // 4. 이메일
+  // 5. 이메일
   sanitizedText = sanitizedText.replace(EMAIL_REGEX, (match) => {
     pushFinding({
       category: 'email',
@@ -111,7 +148,7 @@ export function redactPiiText(rawText: string, context: RedactionContext = {}): 
     return '[이메일 삭제]';
   });
 
-  // 5. 보호자 실명 (예: "어머니 김미영" → "어머니 [보호자]")
+  // 6. 보호자 실명
   sanitizedText = sanitizedText.replace(GUARDIAN_NAME_REGEX, (match, role: string, name: string) => {
     pushFinding({
       category: 'guardian_name',
@@ -122,7 +159,32 @@ export function redactPiiText(rawText: string, context: RedactionContext = {}): 
     return `${role} [보호자]`;
   });
 
-  // 6. 민감 가정사·진단 키워드
+  // 7. 도로명·아파트 주소 패턴
+  sanitizedText = sanitizedText.replace(STREET_ADDRESS_REGEX, (match) => {
+    pushFinding({
+      category: 'address',
+      matchedText: match,
+      label: `주소 패턴('${match}') 탐지`,
+      severity: 'block',
+    });
+    return '[주소 삭제]';
+  });
+
+  // 8. 민감 기관명(병원·상담·복지기관)
+  for (const inst of SENSITIVE_INSTITUTION_KEYWORDS) {
+    const pattern = new RegExp(escapeRegex(inst), 'gi');
+    if (pattern.test(sanitizedText)) {
+      pushFinding({
+        category: 'institution',
+        matchedText: inst,
+        label: `민감 기관명('${inst}') 탐지`,
+        severity: 'block',
+      });
+      sanitizedText = sanitizedText.replace(pattern, '[외부기관 제외]');
+    }
+  }
+
+  // 9. 민감 가정사·진단 키워드
   for (const keyword of SENSITIVE_FAMILY_KEYWORDS) {
     const pattern = new RegExp(escapeRegex(keyword), 'gi');
     if (pattern.test(sanitizedText)) {

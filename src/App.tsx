@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  CalendarRange,
   Database,
   Download,
   FileText,
@@ -16,6 +17,8 @@ import {
 import { BatchSessionModal } from './components/BatchSessionModal';
 import { LearnerSidebar } from './components/LearnerSidebar';
 import { AddLearnerDialog, BackupDialog, SettingsDialog } from './components/Modals';
+import { PrivacyAuditDialog } from './components/PrivacyAuditDialog';
+import { SemesterArchiveDialog } from './components/SemesterArchiveDialog';
 import { GrowthChartTab } from './components/tabs/GrowthChartTab';
 import { OfficialReportTab } from './components/tabs/OfficialReportTab';
 import { ParentLetterTab } from './components/tabs/ParentLetterTab';
@@ -42,8 +45,17 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('chart');
   const [addLearnerOpen, setAddLearnerOpen] = useState(false);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [semesterModalOpen, setSemesterModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+
+  // Zero-PII API 전송 감사 모달 상태
+  const [auditModalOpen, setAuditModalOpen] = useState(false);
+  const [pendingGeminiPreset, setPendingGeminiPreset] = useState<ReportPresetType | undefined>(
+    undefined,
+  );
+  const [auditActionLabel, setAuditActionLabel] = useState('2단계 성장 리포트 생성');
+
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
@@ -89,11 +101,35 @@ export default function App() {
     return Math.max(...tracker.memos.map((m) => m.weekNumber)) + 1;
   }, [tracker.memos]);
 
-  const handleGenerateGemini = async (preset?: ReportPresetType) => {
+  const liveAuditReport = useMemo(() => {
+    if (!auditModalOpen) return null;
+    return tracker.buildOutboundAuditReport();
+  }, [auditModalOpen, tracker]);
+
+  const executeGeminiGeneration = async (preset?: ReportPresetType) => {
     const result = await tracker.generateWithGemini(preset);
     if (result) {
       setActiveTab('report');
     }
+  };
+
+  const requestGeminiGeneration = (preset?: ReportPresetType) => {
+    if (tracker.learners.length === 0) {
+      tracker.setErrorMessage('먼저 학습자와 주간 지도 기록을 1명 이상 등록해 주세요.');
+      return;
+    }
+    if (tracker.privacySettings.requireAuditBeforeApiSend) {
+      setPendingGeminiPreset(preset);
+      setAuditActionLabel('Gemini 3.5 Flash-Lite 2단계 리포트 생성');
+      setAuditModalOpen(true);
+      return;
+    }
+    void executeGeminiGeneration(preset);
+  };
+
+  const handleConfirmAuditAndSend = () => {
+    setAuditModalOpen(false);
+    void executeGeminiGeneration(pendingGeminiPreset);
   };
 
   const handleGenerateOffline = (preset?: ReportPresetType) => {
@@ -126,10 +162,25 @@ export default function App() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-extrabold tracking-tight text-[#17211D]">GrowthLog</h1>
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900">
+                <button
+                  type="button"
+                  onClick={() => setSemesterModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#C6D4CD] bg-[#F4F8F6] px-2.5 py-0.5 text-[11px] font-bold text-[#0F5132] hover:bg-emerald-100"
+                >
+                  <CalendarRange className="h-3 w-3" />
+                  {tracker.programConfig.semester} ({tracker.semesters.length}학기 보관)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuditActionLabel('전송 전 익명 페이로드 사전 점검');
+                    setAuditModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  Strict Zero-PII
-                </span>
+                  Strict Zero-PII 감사
+                </button>
               </div>
               <p className="text-xs text-[#4A5A53]">
                 {tracker.programConfig.schoolName} · {tracker.programConfig.programName}
@@ -189,7 +240,7 @@ export default function App() {
             <button
               type="button"
               disabled={tracker.isGenerating || tracker.learners.length === 0}
-              onClick={() => void handleGenerateGemini()}
+              onClick={() => requestGeminiGeneration()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#0D625B] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Sparkles className="h-4 w-4" />
@@ -262,13 +313,13 @@ export default function App() {
           />
 
           {tracker.learners.length > 0 && (
-            <div className="no-print rounded-2xl border border-[#DCE5E0] bg-white p-3.5 text-xs text-[#4A5A53]">
+            <div className="no-print space-y-2 rounded-2xl border border-[#DCE5E0] bg-white p-3.5 text-xs text-[#4A5A53]">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#17211D]">빠른 초안 & 초기화</span>
+                <span className="font-semibold text-[#17211D]">빠른 작업 & 학기 관리</span>
                 <button
                   type="button"
                   onClick={() => {
-                    if (window.confirm('로컬에 저장된 모든 학습자와 기록을 초기화할까요?')) {
+                    if (window.confirm('로컬에 저장된 현재 학기 기록을 초기화할까요? (직전 상태는 자동 스냅샷에 보관됩니다)')) {
                       void tracker.resetWorkspace();
                     }
                   }}
@@ -281,9 +332,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleGenerateOffline()}
-                className="mt-2.5 min-h-9 w-full rounded-lg border border-[#C6D4CD] bg-[#F7FAF8] px-3 py-1.5 text-xs font-semibold text-[#0F5132] hover:bg-emerald-50"
+                className="min-h-9 w-full rounded-lg border border-[#C6D4CD] bg-[#F7FAF8] px-3 py-1.5 text-xs font-semibold text-[#0F5132] hover:bg-emerald-50"
               >
                 API 없이 오프라인 초안 즉시 완성
+              </button>
+              <button
+                type="button"
+                onClick={() => setSemesterModalOpen(true)}
+                className="min-h-9 w-full rounded-lg border border-[#DCE5E0] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+              >
+                학기 전환 · 차기 학기 이관
               </button>
             </div>
           )}
@@ -293,7 +351,7 @@ export default function App() {
         <div className="min-w-0 space-y-5">
           {!tracker.isLoaded ? (
             <div className="rounded-2xl border border-[#DCE5E0] bg-white p-12 text-center text-sm text-[#4A5A53]">
-              로컬 IndexedDB에서 학기 누적 기록을 불러오는 중...
+              로컬 IndexedDB에서 다학기 누적 기록을 불러오는 중...
             </div>
           ) : tracker.learners.length === 0 ? (
             <section className="rounded-2xl border border-[#DCE5E0] bg-white px-6 py-14 text-center shadow-xs">
@@ -333,6 +391,7 @@ export default function App() {
                   learner={tracker.selectedLearner}
                   allLearners={tracker.learners}
                   learnerScores={selectedLearnerScores}
+                  customBlockedTerms={tracker.privacySettings.customBlockedTerms}
                   latestBottleneck={latestBottleneck}
                   nextWeekNumber={nextWeekNumber}
                   showRealNames={tracker.showRealNames}
@@ -402,7 +461,7 @@ export default function App() {
                     isGenerating={tracker.isGenerating}
                     onSelectPreset={tracker.setReportPreset}
                     onUpdateReport={tracker.updateOfficialReport}
-                    onGenerateWithGemini={(preset) => void handleGenerateGemini(preset)}
+                    onGenerateWithGemini={(preset) => requestGeminiGeneration(preset)}
                     onGenerateOfflineDraft={handleGenerateOffline}
                   />
                 )}
@@ -419,7 +478,7 @@ export default function App() {
                     onRegenerateSingleLetter={(code, tone, req) =>
                       void tracker.regenerateLetterForLearner(code, tone, req)
                     }
-                    onGenerateWithGemini={() => void handleGenerateGemini()}
+                    onGenerateWithGemini={() => requestGeminiGeneration()}
                     onGenerateOfflineDraft={() => handleGenerateOffline()}
                   />
                 )}
@@ -429,7 +488,7 @@ export default function App() {
         </div>
       </main>
 
-      {/* 네이티브 <dialog> 모달 4종 */}
+      {/* 네이티브 <dialog> 모달 6종 */}
       <AddLearnerDialog
         open={addLearnerOpen}
         nextCode={generateLearnerCode(tracker.learners.length)}
@@ -446,6 +505,34 @@ export default function App() {
         onClose={() => setBatchModalOpen(false)}
         onBatchAddMemos={tracker.batchAddMemos}
         onBatchUpsertScores={tracker.batchUpsertScores}
+      />
+
+      <SemesterArchiveDialog
+        open={semesterModalOpen}
+        activeSemesterId={tracker.activeSemesterId}
+        semesters={tracker.semesters}
+        snapshots={tracker.snapshots}
+        currentLearners={tracker.learners}
+        currentStats={tracker.groupStats}
+        showRealNames={tracker.showRealNames}
+        onClose={() => setSemesterModalOpen(false)}
+        onSwitchSemester={(id) => void tracker.switchSemester(id)}
+        onCreateNewSemester={(label) => void tracker.createNewSemester(label)}
+        onDeleteSemester={(id) => void tracker.deleteSemester(id)}
+        onCarryOverToNextSemester={(label, ids) =>
+          void tracker.carryOverToNextSemester(label, ids)
+        }
+        onRestoreSnapshot={(snapId) => void tracker.restoreSnapshot(snapId)}
+      />
+
+      <PrivacyAuditDialog
+        open={auditModalOpen}
+        actionLabel={auditActionLabel}
+        auditReport={liveAuditReport}
+        privacySettings={tracker.privacySettings}
+        onUpdatePrivacySettings={tracker.updatePrivacySettings}
+        onCancel={() => setAuditModalOpen(false)}
+        onConfirmSend={handleConfirmAuditAndSend}
       />
 
       <SettingsDialog

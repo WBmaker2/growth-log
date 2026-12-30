@@ -128,7 +128,7 @@ export async function decryptBackupPayload(
     const jsonText = new TextDecoder().decode(decryptedBuffer);
     const parsed = JSON.parse(jsonText) as GrowthWorkspaceData;
 
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.learners)) {
+    if (!parsed || (parsed.version !== 1 && parsed.version !== 2) || !Array.isArray(parsed.learners)) {
       throw new Error('복호화된 데이터 구조가 올바르지 않습니다.');
     }
 

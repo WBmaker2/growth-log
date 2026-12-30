@@ -28,6 +28,7 @@ export interface LearnerProfile {
   supportDomains?: DiagnosticDomain[]; // 복수 지원 영역 (선택)
   targetGoal: string;
   cutoffScore: number; // 도달 기준선 (기본 70점)
+  previousSemesterNote?: string; // 전 학기 이관 참고 메모 (예: 2026-1학기 사후 68점 연계)
   createdAt: string;
 }
 
@@ -207,14 +208,41 @@ export interface GrowthReportPackage {
   parentLetters: ParentLetterDraft[];
 }
 
-export interface GrowthWorkspaceData {
-  version: 1;
-  exportedAt: string;
+export interface SemesterWorkspaceRecord {
+  semesterId: string;
+  label: string;
+  updatedAt: string;
   programConfig: ProgramConfig;
   learners: LearnerProfile[];
   scores: DiagnosticScore[];
   memos: WeeklyMemo[];
   reportPackage: GrowthReportPackage | null;
+}
+
+export interface WorkspaceSnapshotRecord {
+  snapshotId: string;
+  semesterId: string;
+  semesterLabel: string;
+  reason: string;
+  createdAt: string;
+  data: SemesterWorkspaceRecord;
+}
+
+export interface PrivacySettings {
+  customBlockedTerms: string[];
+  requireAuditBeforeApiSend: boolean;
+}
+
+export interface GrowthWorkspaceData {
+  version: 1 | 2;
+  exportedAt: string;
+  semesterId?: string;
+  programConfig: ProgramConfig;
+  learners: LearnerProfile[];
+  scores: DiagnosticScore[];
+  memos: WeeklyMemo[];
+  reportPackage: GrowthReportPackage | null;
+  privacySettings?: PrivacySettings;
 }
 
 export interface EncryptedBackupEnvelope {
@@ -234,7 +262,10 @@ export type PiiCategory =
   | 'rrn'
   | 'email'
   | 'guardian_name'
-  | 'sensitive_family';
+  | 'sensitive_family'
+  | 'address'
+  | 'institution'
+  | 'custom_term';
 
 export interface PiiFinding {
   category: PiiCategory;
@@ -248,4 +279,14 @@ export interface PiiRedactionResult {
   findings: PiiFinding[];
   hasPii: boolean;
   hasBlockingPii: boolean;
+}
+
+export interface OutboundPayloadAuditReport {
+  serializedPayload: string;
+  estimatedTokens: number;
+  realNameLeakCount: number;
+  gradeClassLeakCount: number;
+  piiFindingCount: number;
+  leakedItems: string[];
+  isClean: boolean;
 }
