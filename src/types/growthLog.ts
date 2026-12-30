@@ -4,6 +4,13 @@ export type DiagnosticPhase = '사전' | '중간' | '사후';
 
 export type AttendanceStatus = '출석' | '지각' | '결석';
 
+export type ReportPresetType =
+  | 'dodream_result'
+  | 'tutor_activity'
+  | 'multidisciplinary_minutes';
+
+export type ParentLetterTone = 'warm_elementary' | 'calm_upper' | 'formal_notice';
+
 export interface ProgramConfig {
   programName: string;
   schoolName: string;
@@ -18,6 +25,7 @@ export interface LearnerProfile {
   realName: string; // 로컬 전용 (절대 API 미전송)
   gradeClass: string; // 로컬 전용 (예: "3학년 2반")
   primaryDomain: DiagnosticDomain;
+  supportDomains?: DiagnosticDomain[]; // 복수 지원 영역 (선택)
   targetGoal: string;
   cutoffScore: number; // 도달 기준선 (기본 70점)
   createdAt: string;
@@ -49,10 +57,24 @@ export interface WeeklyMemo {
   createdAt: string;
 }
 
+export interface LearnerDomainScoreTrack {
+  domain: DiagnosticDomain;
+  cutoffScore: number;
+  preScore: number | null;
+  midScore: number | null;
+  postScore: number | null;
+  deltaPreToPost: number | null;
+  preReached: boolean | null;
+  postReached: boolean | null;
+  convertedToReached: boolean;
+}
+
 export interface LearnerGrowthStats {
   learnerId: string;
   learnerCode: string;
   primaryDomain: DiagnosticDomain;
+  supportDomains: DiagnosticDomain[];
+  domainTracks: LearnerDomainScoreTrack[];
   cutoffScore: number;
   preScore: number | null;
   midScore: number | null;
@@ -112,6 +134,11 @@ export interface LearnerGrowthNarrative {
   nextSemesterSupport: string;
 }
 
+export interface Stage1CodeExecutionLog {
+  code: string;
+  output: string;
+}
+
 export interface Stage1AnalysisResult {
   verificationSummary: string;
   verifiedAverageDelta: number;
@@ -119,6 +146,7 @@ export interface Stage1AnalysisResult {
   verifiedAttendanceRate: number;
   learnerNarratives: LearnerGrowthNarrative[];
   codeExecutionUsed: boolean;
+  codeExecutionLogs?: Stage1CodeExecutionLog[];
 }
 
 export interface OfficialReportCase {
@@ -129,6 +157,7 @@ export interface OfficialReportCase {
 }
 
 export interface OfficialReportDraft {
+  presetType?: ReportPresetType;
   documentTitle: string;
   programOverview: string;
   domainAnalysis: string;
@@ -139,6 +168,7 @@ export interface OfficialReportDraft {
 
 export interface ParentLetterDraft {
   learnerCode: string;
+  tone?: ParentLetterTone;
   greeting: string;
   openingMessage: string;
   observedMoments: string[];
@@ -147,9 +177,30 @@ export interface ParentLetterDraft {
   closingMessage: string;
 }
 
+export interface EasyReadHandoffItem {
+  learnerCode: string;
+  primaryDomain: DiagnosticDomain;
+  recommendedLevel: '기초 다지기' | '핵심 정착' | '도약 심화';
+  recurringBottlenecks: string[];
+  suggestedWorksheetTopic: string;
+  easyReadPrompt: string;
+}
+
+export interface HwpxReportExportOptions {
+  includeChart: boolean;
+  includeApprovalBox: boolean;
+  includePageNumbers: boolean;
+}
+
+export interface HwpxLetterExportOptions {
+  includeChart: boolean;
+  includeParentReplyBox: boolean;
+}
+
 export interface GrowthReportPackage {
   generatedAt: string;
   modelUsed: string;
+  presetType?: ReportPresetType;
   verifiedStats: GroupGrowthStats;
   stage1: Stage1AnalysisResult;
   officialReport: OfficialReportDraft;
@@ -177,7 +228,13 @@ export interface EncryptedBackupEnvelope {
   createdAt: string;
 }
 
-export type PiiCategory = 'student_name' | 'phone' | 'rrn' | 'email' | 'guardian_name' | 'sensitive_family';
+export type PiiCategory =
+  | 'student_name'
+  | 'phone'
+  | 'rrn'
+  | 'email'
+  | 'guardian_name'
+  | 'sensitive_family';
 
 export interface PiiFinding {
   category: PiiCategory;

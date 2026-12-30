@@ -1,7 +1,22 @@
-import type { GrowthReportPackage, ProgramConfig } from '../../../types/growthLog';
-import { createParagraphXml, createTableXml, escapeXml } from './xmlUtils';
+import type {
+  GrowthReportPackage,
+  HwpxReportExportOptions,
+  ProgramConfig,
+} from '../../../types/growthLog';
+import {
+  createImageParagraphXml,
+  createParagraphXml,
+  createTableXml,
+  escapeXml,
+} from './xmlUtils';
 
-const SECTION_HEADER_OPEN = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+function buildSectionHeaderOpen(includePageNumbers: boolean): string {
+  const pageNumXml = includePageNumbers
+    ? `\n        <hp:ctrl>
+          <hp:pageNum pos="BOTTOM_CENTER" formatType="DIGIT" sideChar="-"/>
+        </hp:ctrl>`
+    : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <hs:sec xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head">
   <hp:p id="1" paraPrIDRef="1" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
     <hp:run charPrIDRef="1">
@@ -14,7 +29,8 @@ const SECTION_HEADER_OPEN = `<?xml version="1.0" encoding="UTF-8" standalone="ye
         </hp:pagePr>
         <hp:footNotePr/>
         <hp:endNotePr/>
-      </hp:secPr>`;
+      </hp:secPr>${pageNumXml}`;
+}
 
 function fmtScore(val: number | null): string {
   return val === null ? '-' : `${val}점`;
@@ -25,17 +41,26 @@ function fmtDelta(val: number | null): string {
   return val >= 0 ? `+${val}점` : `${val}점`;
 }
 
+export const DEFAULT_REPORT_HWPX_OPTIONS: HwpxReportExportOptions = {
+  includeChart: true,
+  includeApprovalBox: true,
+  includePageNumbers: true,
+};
+
 export function buildOfficialReportSectionXml(
   reportPackage: GrowthReportPackage,
   programConfig: ProgramConfig,
+  options: Partial<HwpxReportExportOptions> = {},
+  chartBinaryItemId?: string,
 ): { sectionXml: string; previewText: string } {
+  const opts = { ...DEFAULT_REPORT_HWPX_OPTIONS, ...options };
   const { officialReport, verifiedStats } = reportPackage;
   const blocks: string[] = [];
   const previewLines: string[] = [];
   let paraId = 10;
 
   // 첫 문단(secPr 포함) — 보고서 대제목
-  blocks.push(`${SECTION_HEADER_OPEN}
+  blocks.push(`${buildSectionHeaderOpen(opts.includePageNumbers)}
       <hp:t>${escapeXml(officialReport.documentTitle)}</hp:t>
     </hp:run>
   </hp:p>`);
@@ -47,12 +72,25 @@ export function buildOfficialReportSectionXml(
   );
   previewLines.push(metaLine);
 
+  // 선택형 공문 결재란 표 (담당 / 부장 / 교감 / 교장)
+  if (opts.includeApprovalBox) {
+    const approvalTable = createTableXml({
+      id: 1000,
+      headers: ['결재', '담당', '부장', '교감', '교장'],
+      rows: [[{ text: '확인', isHeader: true }, { text: '' }, { text: '' }, { text: '' }, { text: '' }]],
+      colWidths: [6188, 10500, 10500, 10500, 10500],
+      startParaId: paraId,
+      rowHeight: 3600,
+    });
+    blocks.push(approvalTable.xml);
+    paraId = approvalTable.nextParaId;
+  }
+
   // 1. 운영 추진 개요
   blocks.push(createParagraphXml('1. 운영 추진 개요', { id: paraId++, paraPrIDRef: 3, charPrIDRef: 2 }));
   blocks.push(createParagraphXml(officialReport.programOverview, { id: paraId++, paraPrIDRef: 0, charPrIDRef: 0 }));
   previewLines.push('1. 운영 추진 개요', officialReport.programOverview);
 
-  // 핵심 운영 실적 요약 표
   const summaryTable = createTableXml({
     id: 1001,
     headers: ['참여 인원', '총 지도 회차', '누적 지도 시수', '평균 출석률', '평균 점수 향상', '도달 전환율'],
@@ -113,6 +151,21 @@ export function buildOfficialReportSectionXml(
   });
   blocks.push(domainTable.xml);
   paraId = domainTable.nextParaId;
+
+  // 성장 차트 PNG 이미지(<hp:pic>) 임베딩
+  if (opts.includeChart && chartBinaryItemId) {
+    blocks.push(
+      createImageParagraphXml({
+        id: paraId,
+        picId: 3001,
+        binaryItemId: chartBinaryItemId,
+        widthHwp: 44000,
+        heightHwp: 17800,
+        caption: '<그림 1> 영역별 사전·사후 진단 평균 점수 향상 비교',
+      }),
+    );
+    paraId += 2;
+  }
 
   // 3. 주요 운영 성과
   blocks.push(createParagraphXml('3. 주요 운영 성과', { id: paraId++, paraPrIDRef: 3, charPrIDRef: 2 }));

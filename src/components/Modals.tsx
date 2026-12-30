@@ -71,6 +71,7 @@ interface AddLearnerDialogProps {
     realName: string;
     gradeClass: string;
     primaryDomain: DiagnosticDomain;
+    supportDomains: DiagnosticDomain[];
     targetGoal: string;
     cutoffScore: number;
   }) => void;
@@ -87,21 +88,31 @@ export function AddLearnerDialog({
   const [realName, setRealName] = useState('');
   const [gradeClass, setGradeClass] = useState('');
   const [primaryDomain, setPrimaryDomain] = useState<DiagnosticDomain>('읽기');
+  const [extraDomains, setExtraDomains] = useState<DiagnosticDomain[]>([]);
   const [cutoffScore, setCutoffScore] = useState(70);
   const [targetGoal, setTargetGoal] = useState('');
+
+  const toggleExtraDomain = (d: DiagnosticDomain) => {
+    setExtraDomains((prev) =>
+      prev.includes(d) ? prev.filter((item) => item !== d) : [...prev, d],
+    );
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!realName.trim()) return;
+    const supportDomains = Array.from(new Set([primaryDomain, ...extraDomains]));
     onSubmit({
       realName,
       gradeClass,
       primaryDomain,
+      supportDomains,
       targetGoal,
       cutoffScore,
     });
     setRealName('');
     setGradeClass('');
+    setExtraDomains([]);
     setTargetGoal('');
     setCutoffScore(70);
     onClose();
@@ -208,6 +219,35 @@ export function AddLearnerDialog({
               />
             </div>
           </div>
+
+          <fieldset>
+            <legend className="text-xs font-semibold text-[#354A42]">
+              추가 병행 지원 영역 (선택 · 복수 영역 추적)
+            </legend>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {DOMAINS.filter((d) => d !== primaryDomain).map((d) => {
+                const checked = extraDomains.includes(d);
+                return (
+                  <label
+                    key={d}
+                    className={`inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium ${
+                      checked
+                        ? 'border-[#0F766E] bg-emerald-50 text-[#0F5132]'
+                        : 'border-[#DCE5E0] bg-white text-[#4A5A53]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleExtraDomain(d)}
+                      className="h-3.5 w-3.5 accent-[#0F766E]"
+                    />
+                    {d}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
 
           <div>
             <label htmlFor="learner-goal" className="block text-sm font-medium text-[#17211D]">

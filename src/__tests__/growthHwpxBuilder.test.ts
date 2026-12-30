@@ -48,9 +48,18 @@ describe('growthHwpxBuilder (OWPML KS X 6101)', () => {
     expect(zip.file('Contents/header.xml')).not.toBeNull();
 
     const sectionXml = await zip.file('Contents/section0.xml')?.async('string');
+    const contentHpf = await zip.file('Contents/content.hpf')?.async('string');
+    const chartPng = await zip.file('BinData/domain_growth_chart.png')?.async('uint8array');
+
     expect(sectionXml).toBeTruthy();
     expect(sectionXml).toContain('<hp:tbl');
+    expect(sectionXml).toContain('<hp:pic');
+    expect(sectionXml).toContain('결재');
     expect(sectionXml).toContain('도달 전환율');
+    expect(contentHpf).toContain('BinData/domain_growth_chart.png');
+    expect(chartPng).toBeDefined();
+    // PNG magic signature: 89 50 4E 47
+    expect(Array.from(chartPng!.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     // 교육청 보고서에는 어떤 학생 실명도 포함되지 않아야 함
     for (const learner of sample.learners) {
@@ -83,8 +92,13 @@ describe('growthHwpxBuilder (OWPML KS X 6101)', () => {
 
     const singleZip = await JSZip.loadAsync(singleBytes);
     const singleXml = (await singleZip.file('Contents/section0.xml')?.async('string')) ?? '';
+    const singleChart = await singleZip.file('BinData/learner_growth_chart_0.png')?.async('uint8array');
     expect(countUnreplacedPlaceholders(singleXml)).toBe(0);
     expect(singleXml).toContain(firstLearner.realName);
+    expect(singleXml).toContain('<hp:pic');
+    expect(singleXml).toContain('학부모 회신란');
+    expect(singleChart).toBeDefined();
+    expect(Array.from(singleChart!.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
     expect(findStigmaTerms(singleXml)).toHaveLength(0);
 
     // 합본 및 일괄 ZIP 번들 검증

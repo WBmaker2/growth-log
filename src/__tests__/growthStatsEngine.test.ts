@@ -96,4 +96,22 @@ describe('growthStatsEngine', () => {
     expect(stats.averageAttendanceRate).toBe(0);
     expect(stats.averageDelta).toBeNull();
   });
+
+  it('한 학생이 복수 영역(읽기 + 셈하기)을 지원받을 때 각 영역별 통계가 모두 정확히 집계된다', () => {
+    const learner: LearnerProfile = {
+      ...makeLearner(0, '읽기'),
+      supportDomains: ['읽기', '셈하기'],
+    };
+    const scores: DiagnosticScore[] = [
+      { id: 's1', learnerId: learner.id, phase: '사전', domain: '읽기', score: 50, cutoffScore: 70, assessedDate: '2026-03-10' },
+      { id: 's2', learnerId: learner.id, phase: '사후', domain: '읽기', score: 80, cutoffScore: 70, assessedDate: '2026-07-03' },
+      { id: 's3', learnerId: learner.id, phase: '사전', domain: '셈하기', score: 55, cutoffScore: 70, assessedDate: '2026-03-10' },
+      { id: 's4', learnerId: learner.id, phase: '사후', domain: '셈하기', score: 75, cutoffScore: 70, assessedDate: '2026-07-03' },
+    ];
+    const stats = calculateGroupGrowthStats([learner], scores, []);
+    expect(stats.learnerStats[0].domainTracks).toHaveLength(2);
+    expect(stats.domainSummaries.map((d) => d.domain)).toEqual(['읽기', '셈하기']);
+    expect(stats.domainSummaries[0].averageDelta).toBe(30);
+    expect(stats.domainSummaries[1].averageDelta).toBe(20);
+  });
 });

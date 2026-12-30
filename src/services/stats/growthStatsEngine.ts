@@ -4,6 +4,7 @@ import type {
   DiagnosticScore,
   DomainGrowthSummary,
   GroupGrowthStats,
+  LearnerDomainScoreTrack,
   LearnerGrowthStats,
   LearnerProfile,
   WeeklyMemo,
@@ -19,18 +20,41 @@ function averageOrNull(values: number[]): number | null {
   return round1(sum / values.length);
 }
 
-function pickPhaseScore(
+function pickScoreForDomainAndPhase(
+  learnerScores: DiagnosticScore[],
+  domain: DiagnosticDomain,
+  phase: DiagnosticPhase,
+): DiagnosticScore | null {
+  const matches = learnerScores.filter((s) => s.domain === domain && s.phase === phase);
+  if (matches.length === 0) return null;
+  return [...matches].sort((a, b) => b.assessedDate.localeCompare(a.assessedDate))[0] ?? null;
+}
+
+function pickPrimaryPhaseScore(
   learnerScores: DiagnosticScore[],
   primaryDomain: DiagnosticDomain,
   phase: DiagnosticPhase,
 ): DiagnosticScore | null {
+  const direct = pickScoreForDomainAndPhase(learnerScores, primaryDomain, phase);
+  if (direct) return direct;
+
   const phaseMatches = learnerScores.filter((s) => s.phase === phase);
   if (phaseMatches.length === 0) return null;
+  return [...phaseMatches].sort((a, b) => b.assessedDate.localeCompare(a.assessedDate))[0] ?? null;
+}
 
-  const primaryMatches = phaseMatches.filter((s) => s.domain === primaryDomain);
-  const pool = primaryMatches.length > 0 ? primaryMatches : phaseMatches;
-
-  return [...pool].sort((a, b) => b.assessedDate.localeCompare(a.assessedDate))[0] ?? null;
+export function getLearnerSupportDomains(
+  learner: LearnerProfile,
+  learnerScores: DiagnosticScore[] = [],
+): DiagnosticDomain[] {
+  const set = new Set<DiagnosticDomain>([learner.primaryDomain]);
+  for (const d of learner.supportDomains ?? []) {
+    set.add(d);
+  }
+  for (const s of learnerScores) {
+    set.add(s.domain);
+  }
+  return Array.from(set);
 }
 
 export function calculateLearnerGrowthStats(
@@ -40,10 +64,36 @@ export function calculateLearnerGrowthStats(
 ): LearnerGrowthStats {
   const learnerScores = scores.filter((s) => s.learnerId === learner.id);
   const learnerMemos = memos.filter((m) => m.learnerId === learner.id);
+  const supportDomains = getLearnerSupportDomains(learner, learnerScores);
 
-  const pre = pickPhaseScore(learnerScores, learner.primaryDomain, '사전');
-  const mid = pickPhaseScore(learnerScores, learner.primaryDomain, '중간');
-  const post = pickPhaseScore(learnerScores, learner.primaryDomain, '사후');
+  const domainTracks: LearnerDomainScoreTrack[] = supportDomains.map((domain) => {
+    const pre = pickScoreForDomainAndPhase(learnerScores, domain, '사전');
+    const mid = pickScoreForDomainAndPhase(learnerScores, domain, '중간');
+    const post = pickScoreForDomainAndPhase(learnerScores, domain, '사후');
+    const preScore = pre ? pre.score : null;
+    const midScore = mid ? mid.score : null;
+    const postScore = post ? post.score : null;
+    const preCutoff = pre?.cutoffScore ?? learner.cutoffScore;
+    const postCutoff = post?.cutoffScore ?? learner.cutoffScore;
+    const preReached = preScore !== null ? preScore >= preCutoff : null;
+    const postReached = postScore !== null ? postScore >= postCutoff : null;
+    return {
+      domain,
+      cutoffScore: learner.cutoffScore,
+      preScore,
+      midScore,
+      postScore,
+      deltaPreToPost:
+        preScore !== null && postScore !== null ? round1(postScore - preScore) : null,
+      preReached,
+      postReached,
+      convertedToReached: preReached === false && postReached === true,
+    };
+  });
+
+  const pre = pickPrimaryPhaseScore(learnerScores, learner.primaryDomain, '사전');
+  const mid = pickPrimaryPhaseScore(learnerScores, learner.primaryDomain, '중간');
+  const post = pickPrimaryPhaseScore(learnerScores, learner.primaryDomain, '사후');
 
   const preScore = pre ? pre.score : null;
   const midScore = mid ? mid.score : null;
@@ -78,6 +128,8 @@ export function calculateLearnerGrowthStats(
     learnerId: learner.id,
     learnerCode: learner.code,
     primaryDomain: learner.primaryDomain,
+    supportDomains,
+    domainTracks,
     cutoffScore: learner.cutoffScore,
     preScore,
     midScore,
@@ -98,7 +150,7 @@ export function calculateLearnerGrowthStats(
 }
 
 /**
- * 결정론적(Deterministic) 기초학력 성장 통계 엔진
+ * 결정론적(Deterministic) 기초학력 성장 통계 엔진 (다중 영역 지원)
  * - 사전·중간·사후 점수 향상도(Δ), 미도달→도달 전환율, 출석률, 영역별 요약 100% 정확 산출
  */
 export function calculateGroupGrowthStats(
@@ -145,15 +197,17 @@ export function calculateGroupGrowthStats(
     .map((s) => s.deltaPreToPost)
     .filter((v): v is number => v !== null);
 
-  // 영역별 통계 그룹화
-  const domainMap = new Map<DiagnosticDomain, LearnerGrowthStats[]>();
+  // 영역별 통계 그룹화 (다중 지원 영역 트랙까지 모두 집계)
+  const domainTrackMap = new Map<DiagnosticDomain, LearnerDomainScoreTrack[]>();
   for (const stat of learnerStats) {
-    const existing = domainMap.get(stat.primaryDomain) ?? [];
-    existing.push(stat);
-    domainMap.set(stat.primaryDomain, existing);
+    for (const track of stat.domainTracks) {
+      const existing = domainTrackMap.get(track.domain) ?? [];
+      existing.push(track);
+      domainTrackMap.set(track.domain, existing);
+    }
   }
 
-  const domainSummaries: DomainGrowthSummary[] = Array.from(domainMap.entries()).map(
+  const domainSummaries: DomainGrowthSummary[] = Array.from(domainTrackMap.entries()).map(
     ([domain, group]) => {
       const dPre = group.map((g) => g.preScore).filter((v): v is number => v !== null);
       const dMid = group.map((g) => g.midScore).filter((v): v is number => v !== null);

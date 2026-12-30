@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import {
+  BookOpen,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
   FileSpreadsheet,
@@ -17,62 +20,113 @@ import {
 } from '../../services/export/growthHwpxBuilder';
 import { HWPX_MIMETYPE } from '../../services/export/templates/containerXml';
 import { sanitizeFileName } from '../../services/export/templates/xmlUtils';
+import { REPORT_PRESET_META } from '../../services/gemini/growthReportPipeline';
 import type {
+  EasyReadHandoffItem,
   GrowthReportPackage,
+  HwpxReportExportOptions,
   LearnerProfile,
   OfficialReportDraft,
   ProgramConfig,
+  ReportPresetType,
 } from '../../types/growthLog';
+
+const PRESET_LIST: ReportPresetType[] = [
+  'dodream_result',
+  'tutor_activity',
+  'multidisciplinary_minutes',
+];
 
 interface OfficialReportTabProps {
   reportPackage: GrowthReportPackage | null;
   programConfig: ProgramConfig;
   learners: LearnerProfile[];
+  easyReadHandoff: EasyReadHandoffItem[];
+  reportPreset: ReportPresetType;
   isGenerating: boolean;
+  onSelectPreset: (preset: ReportPresetType) => void;
   onUpdateReport: (next: OfficialReportDraft) => void;
-  onGenerateWithGemini: () => void;
-  onGenerateOfflineDraft: () => void;
+  onGenerateWithGemini: (preset?: ReportPresetType) => void;
+  onGenerateOfflineDraft: (preset?: ReportPresetType) => void;
 }
 
 export function OfficialReportTab({
   reportPackage,
   programConfig,
   learners,
+  easyReadHandoff,
+  reportPreset,
   isGenerating,
+  onSelectPreset,
   onUpdateReport,
   onGenerateWithGemini,
   onGenerateOfflineDraft,
 }: OfficialReportTabProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [hwpxOpts, setHwpxOpts] = useState<HwpxReportExportOptions>({
+    includeChart: true,
+    includeApprovalBox: true,
+    includePageNumbers: true,
+  });
+
+  const handleCopyEasyRead = async (item: EasyReadHandoffItem) => {
+    try {
+      await navigator.clipboard.writeText(item.easyReadPrompt);
+      setCopiedCode(item.learnerCode);
+      window.setTimeout(() => setCopiedCode(null), 2000);
+    } catch {
+      // clipboard fallback ignored
+    }
+  };
 
   if (!reportPackage) {
     return (
-      <section className="rounded-2xl border border-dashed border-[#B7C9C0] bg-white px-6 py-14 text-center shadow-xs">
+      <section className="rounded-2xl border border-dashed border-[#B7C9C0] bg-white px-6 py-12 text-center shadow-xs">
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-[#0F766E]">
           <FileText className="h-6 w-6" />
         </div>
         <h3 className="mt-4 text-lg font-bold text-[#17211D]">
-          교육청 두드림학교 운영 결과보고서가 아직 생성되지 않았습니다
+          공식 보고서 양식을 선택하고 한 학기 성과 보고서를 생성하세요
         </h3>
         <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-[#4A5A53]">
           누적된 주간 지도 메모와 사전·중간·사후 진단 점수를 바탕으로 1M 컨텍스트 종합 및{' '}
           <code>Code Execution</code> 검산을 거쳐 행정 보고서와 학부모 성장 편지를 한 번에 완성합니다.
         </p>
+
+        {/* 공문서 프리셋 3종 선택 */}
+        <div className="mx-auto mt-5 flex max-w-2xl flex-wrap justify-center gap-2">
+          {PRESET_LIST.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => onSelectPreset(preset)}
+              className={`min-h-10 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                reportPreset === preset
+                  ? 'border-[#0F766E] bg-[#0F766E] text-white shadow-xs'
+                  : 'border-[#DCE5E0] bg-[#F7FAF8] text-[#354A42] hover:bg-emerald-50'
+              }`}
+            >
+              {REPORT_PRESET_META[preset].label}
+            </button>
+          ))}
+        </div>
+
         <div className="mt-6 flex flex-wrap justify-center gap-3">
           <button
             type="button"
             disabled={isGenerating}
-            onClick={onGenerateWithGemini}
+            onClick={() => onGenerateWithGemini(reportPreset)}
             className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
           >
             <Sparkles className="h-4 w-4" />
-            Gemini 3.5 Flash-Lite로 리포트 생성
+            Gemini 3.5 Flash-Lite로 생성
           </button>
           <button
             type="button"
             disabled={isGenerating}
-            onClick={onGenerateOfflineDraft}
+            onClick={() => onGenerateOfflineDraft(reportPreset)}
             className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#0F766E] bg-white px-5 py-2.5 text-sm font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
           >
             오프라인 초안 즉시 완성
@@ -87,7 +141,7 @@ export function OfficialReportTab({
   const handleDownloadHwpx = async () => {
     setDownloading(true);
     try {
-      const bytes = await buildOfficialReportHwpx(reportPackage, programConfig);
+      const bytes = await buildOfficialReportHwpx(reportPackage, programConfig, hwpxOpts);
       const fileName = `${sanitizeFileName(officialReport.documentTitle)}.hwpx`;
       triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
     } finally {
@@ -107,63 +161,161 @@ export function OfficialReportTab({
 
   return (
     <div className="space-y-4">
-      {/* 상단 액션 바 & 검산 배지 */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCE5E0] bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 border border-emerald-200">
-            <Cpu className="h-3.5 w-3.5" />
+      {/* 공문 프리셋 전환 & HWPX 출력 옵션 바 */}
+      <div className="no-print space-y-3 rounded-2xl border border-[#DCE5E0] bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {PRESET_LIST.map((preset) => {
+              const active = (reportPackage.presetType ?? reportPreset) === preset;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => {
+                    onSelectPreset(preset);
+                    onGenerateOfflineDraft(preset);
+                  }}
+                  className={`min-h-9 rounded-lg border px-3 py-1 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'border-[#0F766E] bg-[#EFF7F4] text-[#0F5132]'
+                      : 'border-[#E2EAE5] bg-white text-[#4A5A53] hover:bg-slate-50'
+                  }`}
+                >
+                  {REPORT_PRESET_META[preset].label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsEditing((prev) => !prev)}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              {isEditing ? '편집 완료 (미리보기)' : '문구 직접 편집'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadCsv(false)}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              통계 CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              A4 인쇄
+            </button>
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={handleDownloadHwpx}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloading ? 'HWPX 생성 중...' : '두드림 결과보고서 .hwpx'}
+            </button>
+          </div>
+        </div>
+
+        {/* HWPX 출력 세부 옵션 체크박스 */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EEF3F0] pt-3 text-xs text-[#354A42]">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="font-bold text-[#0F5132]">.hwpx 출력 옵션:</span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={hwpxOpts.includeChart}
+                onChange={(e) => setHwpxOpts((o) => ({ ...o, includeChart: e.target.checked }))}
+                className="h-4 w-4 accent-[#0F766E]"
+              />
+              영역별 성장 차트 이미지(PNG) 삽입
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={hwpxOpts.includeApprovalBox}
+                onChange={(e) =>
+                  setHwpxOpts((o) => ({ ...o, includeApprovalBox: e.target.checked }))
+                }
+                className="h-4 w-4 accent-[#0F766E]"
+              />
+              상단 결재란 표 포함
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={hwpxOpts.includePageNumbers}
+                onChange={(e) =>
+                  setHwpxOpts((o) => ({ ...o, includePageNumbers: e.target.checked }))
+                }
+                className="h-4 w-4 accent-[#0F766E]"
+              />
+              하단 쪽번호 표시
+            </label>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-900 border border-emerald-200">
+            <Cpu className="h-3 w-3" />
             {stage1.codeExecutionUsed ? 'Code Execution Python 검산 완료' : '결정론적 통계 엔진 검산 완료'}
           </span>
-          <span className="text-xs text-[#4A5A53]">생성 모델: {reportPackage.modelUsed}</span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsEditing((prev) => !prev)}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            {isEditing ? '편집 완료 (미리보기)' : '문구 직접 편집'}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleDownloadCsv(false)}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            통계 CSV (익명)
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            A4 인쇄
-          </button>
-          <button
-            type="button"
-            disabled={downloading}
-            onClick={handleDownloadHwpx}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {downloading ? 'HWPX 생성 중...' : '두드림 결과보고서 .hwpx'}
-          </button>
         </div>
       </div>
 
-      {/* Stage 1 검산 요약 콜아웃 */}
-      <div className="no-print flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs leading-relaxed text-emerald-950">
-        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-        <div>
-          <strong className="font-bold">Stage 1 통계 검산 결과:</strong> {stage1.verificationSummary}
-        </div>
-      </div>
+      {/* Stage 1 이중 검산 투명성 뷰어 */}
+      <details className="no-print rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs text-emerald-950">
+        <summary className="flex cursor-pointer items-center gap-2 font-bold">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+          <span>Stage 1 이중 검산 요약 확인 (클릭하여 Python 검산 로그 보기)</span>
+        </summary>
+        <p className="mt-2 leading-relaxed">{stage1.verificationSummary}</p>
+        {stage1.codeExecutionLogs && stage1.codeExecutionLogs.length > 0 && (
+          <div className="mt-3 space-y-2">
+            {stage1.codeExecutionLogs.map((log, idx) => (
+              <div key={idx} className="rounded-lg border border-emerald-200 bg-white p-3 font-mono text-[11px]">
+                <div className="font-sans font-bold text-[#0F5132]">검산 스크립트 #{idx + 1}</div>
+                <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-slate-700">{log.code}</pre>
+                <div className="mt-2 border-t border-slate-100 pt-1.5 text-emerald-800">
+                  출력: {log.output}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </details>
 
       {/* A4 공문서 시트 미리보기 & 편집 */}
       <article className="a4-sheet mx-auto max-w-4xl rounded-2xl border border-[#DCE5E0] bg-white p-8 shadow-sm sm:p-10">
+        {hwpxOpts.includeApprovalBox && (
+          <div className="mb-5 flex justify-end">
+            <table className="border-collapse text-center text-[11px] text-[#354A42]">
+              <tbody>
+                <tr>
+                  <th rowSpan={2} className="border border-[#B7C7BF] bg-[#EAF4F0] px-2.5 py-1 font-bold">
+                    결<br />재
+                  </th>
+                  <th className="w-16 border border-[#B7C7BF] bg-[#EAF4F0] py-1 font-semibold">담당</th>
+                  <th className="w-16 border border-[#B7C7BF] bg-[#EAF4F0] py-1 font-semibold">부장</th>
+                  <th className="w-16 border border-[#B7C7BF] bg-[#EAF4F0] py-1 font-semibold">교감</th>
+                  <th className="w-16 border border-[#B7C7BF] bg-[#EAF4F0] py-1 font-semibold">교장</th>
+                </tr>
+                <tr className="h-10">
+                  <td className="border border-[#B7C7BF]" />
+                  <td className="border border-[#B7C7BF]" />
+                  <td className="border border-[#B7C7BF]" />
+                  <td className="border border-[#B7C7BF]" />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+
         <header className="border-b-2 border-[#0F766E] pb-4 text-center">
           {isEditing ? (
             <input
@@ -322,7 +474,7 @@ export function OfficialReportTab({
               className="mt-2 w-full rounded-lg border border-[#C6D4CD] p-3 text-sm leading-relaxed"
             />
           ) : (
-            <ol className="mt-2 space-y-1.5 pl-5 text-sm leading-7 text-[#17211D] list-decimal">
+            <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-sm leading-7 text-[#17211D]">
               {officialReport.keyOutcomes.map((item, idx) => (
                 <li key={idx}>{item}</li>
               ))}
@@ -345,7 +497,7 @@ export function OfficialReportTab({
                   <span className="rounded-md bg-[#0F766E] px-2 py-0.5 text-white">
                     {c.learnerCode}
                   </span>
-                  <span className="rounded-md bg-white px-2 py-0.5 text-[#0F5132] border border-[#DCE5E0]">
+                  <span className="rounded-md border border-[#DCE5E0] bg-white px-2 py-0.5 text-[#0F5132]">
                     {c.domain}
                   </span>
                   <span className="tabular-nums text-emerald-700">{c.scoreChangeLabel}</span>
@@ -375,7 +527,7 @@ export function OfficialReportTab({
               className="mt-2 w-full rounded-lg border border-[#C6D4CD] p-3 text-sm leading-relaxed"
             />
           ) : (
-            <ol className="mt-2 space-y-1.5 pl-5 text-sm leading-7 text-[#17211D] list-decimal">
+            <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-sm leading-7 text-[#17211D]">
               {officialReport.nextTermImprovements.map((item, idx) => (
                 <li key={idx}>{item}</li>
               ))}
@@ -388,6 +540,60 @@ export function OfficialReportTab({
           {programConfig.instructorName}
         </footer>
       </article>
+
+      {/* easy-read 학습지 변환기 연계 카드 */}
+      {easyReadHandoff.length > 0 && (
+        <section className="no-print mx-auto max-w-4xl rounded-2xl border border-[#DCE5E0] bg-white p-5 shadow-xs">
+          <div className="flex items-center gap-2">
+            <BookOpen className="h-5 w-5 text-[#0F766E]" />
+            <h3 className="text-base font-bold text-[#17211D]">
+              다음 차시 맞춤 보충 학습지 연계 (`easy-read` 브리지)
+            </h3>
+          </div>
+          <p className="mt-1 text-xs text-[#4A5A53]">
+            주간 메모의 막힌 부분(보완점)을 자동 집계하여 익명 기준 보충 학습지 생성 프롬프트를 준비했습니다.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {easyReadHandoff.map((item) => (
+              <div
+                key={item.learnerCode}
+                className="flex flex-col justify-between rounded-xl border border-[#E2EAE5] bg-[#FAFDFB] p-3.5"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0F5132]">
+                      {item.learnerCode} · {item.primaryDomain}
+                    </span>
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                      {item.recommendedLevel}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs font-medium text-[#17211D]">
+                    {item.suggestedWorksheetTopic}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyEasyRead(item)}
+                  className="mt-3 inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 text-xs font-semibold text-[#354A42] hover:bg-emerald-50"
+                >
+                  {copiedCode === item.learnerCode ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                      easy-read 프롬프트 복사 완료
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      맞춤 학습지 프롬프트 복사
+                    </>
+                  )}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

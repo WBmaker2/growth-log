@@ -1,7 +1,24 @@
 import { escapeXml } from './xmlUtils';
 
-export function buildContentHpf(title: string, creator: string): string {
+export interface EmbeddedImageManifestItem {
+  id: string;
+  href: string;
+  mediaType?: string;
+}
+
+export function buildContentHpf(
+  title: string,
+  creator: string,
+  embeddedImages: EmbeddedImageManifestItem[] = [],
+): string {
   const nowIso = new Date().toISOString();
+  const imageManifestXml = embeddedImages
+    .map(
+      (img) =>
+        `    <opf:item id="${escapeXml(img.id)}" href="${escapeXml(img.href)}" media-type="${escapeXml(img.mediaType ?? 'image/png')}" isEmbeded="1"/>`,
+    )
+    .join('\n');
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <opf:package xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hhs="http://www.hancom.co.kr/hwpml/2011/history" xmlns:hm="http://www.hancom.co.kr/hwpml/2011/master-page" xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf/" version="" unique-identifier="" id="">
   <opf:metadata>
@@ -16,7 +33,7 @@ export function buildContentHpf(title: string, creator: string): string {
   <opf:manifest>
     <opf:item id="header" href="Contents/header.xml" media-type="application/xml"/>
     <opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>
-    <opf:item id="settings" href="settings.xml" media-type="application/xml"/>
+    <opf:item id="settings" href="settings.xml" media-type="application/xml"/>${imageManifestXml ? `\n${imageManifestXml}` : ''}
   </opf:manifest>
   <opf:spine>
     <opf:itemref idref="header" linear="yes"/>

@@ -2,11 +2,14 @@ import JSZip from 'jszip';
 import type {
   GroupGrowthStats,
   GrowthReportPackage,
+  HwpxLetterExportOptions,
+  HwpxReportExportOptions,
   LearnerGrowthStats,
   LearnerProfile,
   ParentLetterDraft,
   ProgramConfig,
 } from '../../types/growthLog';
+import { renderDomainBarChartPng, renderLearnerLineChartPng } from './chartImageRenderer';
 import {
   buildContainerXml,
   buildManifestXml,
@@ -14,23 +17,44 @@ import {
   buildVersionXml,
   HWPX_MIMETYPE,
 } from './templates/containerXml';
-import { buildContentHpf } from './templates/contentHpf';
+import { buildContentHpf, type EmbeddedImageManifestItem } from './templates/contentHpf';
 import { buildHeaderXml } from './templates/headerXml';
-import { buildParentLettersSectionXml } from './templates/letterSectionXml';
-import { buildOfficialReportSectionXml } from './templates/reportSectionXml';
+import {
+  buildParentLettersSectionXml,
+  DEFAULT_LETTER_HWPX_OPTIONS,
+  type HydratedParentLetterEntry,
+} from './templates/letterSectionXml';
+import {
+  buildOfficialReportSectionXml,
+  DEFAULT_REPORT_HWPX_OPTIONS,
+} from './templates/reportSectionXml';
 import { sanitizeFileName } from './templates/xmlUtils';
+
+interface EmbeddedBinaryAsset {
+  id: string;
+  href: string;
+  bytes: Uint8Array;
+}
 
 /**
  * KS X 6101 OWPML (.hwpx) 패키저
  * - 규격 준수: `mimetype`을 ZIP 최우선 항목으로 무압축(STORE) 배치
+ * - 내장 차트 PNG는 `BinData/*.png`에 STORE로 배치하고 `content.hpf` manifest에 등록
  */
 async function packHwpxDocument(options: {
   title: string;
   creator: string;
   sectionXml: string;
   previewText: string;
+  images?: EmbeddedBinaryAsset[];
 }): Promise<Uint8Array> {
   const zip = new JSZip();
+  const images = options.images ?? [];
+  const manifestImages: EmbeddedImageManifestItem[] = images.map((img) => ({
+    id: img.id,
+    href: img.href,
+    mediaType: 'image/png',
+  }));
 
   // MANDATORY: mimetype must be first entry and uncompressed (STORE)
   zip.file('mimetype', HWPX_MIMETYPE, { compression: 'STORE' });
@@ -38,12 +62,18 @@ async function packHwpxDocument(options: {
   zip.file('settings.xml', buildSettingsXml(), { compression: 'DEFLATE' });
   zip.file('META-INF/container.xml', buildContainerXml(), { compression: 'DEFLATE' });
   zip.file('META-INF/manifest.xml', buildManifestXml(), { compression: 'DEFLATE' });
-  zip.file('Contents/content.hpf', buildContentHpf(options.title, options.creator), {
-    compression: 'DEFLATE',
-  });
+  zip.file(
+    'Contents/content.hpf',
+    buildContentHpf(options.title, options.creator, manifestImages),
+    { compression: 'DEFLATE' },
+  );
   zip.file('Contents/header.xml', buildHeaderXml(), { compression: 'DEFLATE' });
   zip.file('Contents/section0.xml', options.sectionXml, { compression: 'DEFLATE' });
   zip.file('Preview/PrvText.txt', options.previewText, { compression: 'DEFLATE' });
+
+  for (const img of images) {
+    zip.file(img.href, img.bytes, { compression: 'STORE' });
+  }
 
   return zip.generateAsync({
     type: 'uint8array',
@@ -52,23 +82,44 @@ async function packHwpxDocument(options: {
 }
 
 /**
- * 1. 교육청 두드림학교 / 기초학력 운영 결과보고서 .hwpx 생성 (익명 코드 전용)
+ * 1. 교육청 두드림학교 / 학습지원튜터 / 다중지원팀 공식 결과보고서 .hwpx 생성 (익명 코드 전용)
  */
 export async function buildOfficialReportHwpx(
   reportPackage: GrowthReportPackage,
   programConfig: ProgramConfig,
+  exportOptions: Partial<HwpxReportExportOptions> = {},
 ): Promise<Uint8Array> {
-  const { sectionXml, previewText } = buildOfficialReportSectionXml(reportPackage, programConfig);
+  const opts = { ...DEFAULT_REPORT_HWPX_OPTIONS, ...exportOptions };
+  const images: EmbeddedBinaryAsset[] = [];
+  let chartBinaryItemId: string | undefined;
+
+  if (opts.includeChart && reportPackage.verifiedStats.domainSummaries.length > 0) {
+    const pngBytes = await renderDomainBarChartPng(reportPackage.verifiedStats);
+    chartBinaryItemId = 'img_domain_chart';
+    images.push({
+      id: chartBinaryItemId,
+      href: 'BinData/domain_growth_chart.png',
+      bytes: pngBytes,
+    });
+  }
+
+  const { sectionXml, previewText } = buildOfficialReportSectionXml(
+    reportPackage,
+    programConfig,
+    opts,
+    chartBinaryItemId,
+  );
   return packHwpxDocument({
     title: reportPackage.officialReport.documentTitle,
     creator: `${programConfig.schoolName} ${programConfig.instructorName}`,
     sectionXml,
     previewText,
+    images,
   });
 }
 
 /**
- * 2. 개별 학생 학부모 성장 편지 .hwpx 생성 (로컬 실명 결합)
+ * 2. 개별 학생 학부모 성장 편지 .hwpx 생성 (로컬 실명 결합 + 선택형 성장 차트·회신란)
  */
 export async function buildSingleParentLetterHwpx(options: {
   letter: ParentLetterDraft;
@@ -76,12 +127,35 @@ export async function buildSingleParentLetterHwpx(options: {
   stat?: LearnerGrowthStats;
   programConfig: ProgramConfig;
   dateStamp?: string;
+  exportOptions?: Partial<HwpxLetterExportOptions>;
 }): Promise<Uint8Array> {
+  const opts = { ...DEFAULT_LETTER_HWPX_OPTIONS, ...options.exportOptions };
   const dateStamp = options.dateStamp ?? new Date().toISOString().slice(0, 10);
+  const images: EmbeddedBinaryAsset[] = [];
+  let chartBinaryItemId: string | undefined;
+
+  if (opts.includeChart && options.stat) {
+    const pngBytes = await renderLearnerLineChartPng(options.learner.realName, options.stat);
+    chartBinaryItemId = 'img_learner_chart_0';
+    images.push({
+      id: chartBinaryItemId,
+      href: 'BinData/learner_growth_chart_0.png',
+      bytes: pngBytes,
+    });
+  }
+
   const { sectionXml, previewText } = buildParentLettersSectionXml(
-    [{ letter: options.letter, learner: options.learner, stat: options.stat }],
+    [
+      {
+        letter: options.letter,
+        learner: options.learner,
+        stat: options.stat,
+        chartBinaryItemId,
+      },
+    ],
     options.programConfig,
     dateStamp,
+    opts,
   );
 
   return packHwpxDocument({
@@ -89,37 +163,54 @@ export async function buildSingleParentLetterHwpx(options: {
     creator: `${options.programConfig.schoolName} ${options.programConfig.instructorName}`,
     sectionXml,
     previewText,
+    images,
   });
 }
 
 /**
- * 3. 전체 학부모 성장 편지 합본 .hwpx 생성 (학생별 페이지 나누기)
+ * 3. 전체 학부모 성장 편지 합본 .hwpx 생성 (학생별 페이지 나누기 + 개별 차트 임베딩)
  */
 export async function buildCombinedParentLettersHwpx(
   reportPackage: GrowthReportPackage,
   learners: LearnerProfile[],
   programConfig: ProgramConfig,
+  exportOptions: Partial<HwpxLetterExportOptions> = {},
 ): Promise<Uint8Array> {
+  const opts = { ...DEFAULT_LETTER_HWPX_OPTIONS, ...exportOptions };
   const learnerByCode = new Map(learners.map((l) => [l.code, l]));
-  const statByCode = new Map(reportPackage.verifiedStats.learnerStats.map((s) => [s.learnerCode, s]));
+  const statByCode = new Map(
+    reportPackage.verifiedStats.learnerStats.map((s) => [s.learnerCode, s]),
+  );
 
-  const entries = reportPackage.parentLetters
-    .map((letter) => {
-      const learner = learnerByCode.get(letter.learnerCode);
-      if (!learner) return null;
-      return {
-        letter,
-        learner,
-        stat: statByCode.get(letter.learnerCode),
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null);
+  const images: EmbeddedBinaryAsset[] = [];
+  const entries: HydratedParentLetterEntry[] = [];
+
+  for (let i = 0; i < reportPackage.parentLetters.length; i += 1) {
+    const letter = reportPackage.parentLetters[i];
+    const learner = learnerByCode.get(letter.learnerCode);
+    if (!learner) continue;
+    const stat = statByCode.get(letter.learnerCode);
+    let chartBinaryItemId: string | undefined;
+
+    if (opts.includeChart && stat) {
+      const pngBytes = await renderLearnerLineChartPng(learner.realName, stat);
+      chartBinaryItemId = `img_learner_chart_${i}`;
+      images.push({
+        id: chartBinaryItemId,
+        href: `BinData/learner_growth_chart_${i}.png`,
+        bytes: pngBytes,
+      });
+    }
+
+    entries.push({ letter, learner, stat, chartBinaryItemId });
+  }
 
   const dateStamp = reportPackage.generatedAt.slice(0, 10);
   const { sectionXml, previewText } = buildParentLettersSectionXml(
     entries,
     programConfig,
     dateStamp,
+    opts,
   );
 
   return packHwpxDocument({
@@ -127,6 +218,7 @@ export async function buildCombinedParentLettersHwpx(
     creator: `${programConfig.schoolName} ${programConfig.instructorName}`,
     sectionXml,
     previewText,
+    images,
   });
 }
 
@@ -137,10 +229,13 @@ export async function buildParentLettersZipBundle(
   reportPackage: GrowthReportPackage,
   learners: LearnerProfile[],
   programConfig: ProgramConfig,
+  exportOptions: Partial<HwpxLetterExportOptions> = {},
 ): Promise<Uint8Array> {
   const bundleZip = new JSZip();
   const learnerByCode = new Map(learners.map((l) => [l.code, l]));
-  const statByCode = new Map(reportPackage.verifiedStats.learnerStats.map((s) => [s.learnerCode, s]));
+  const statByCode = new Map(
+    reportPackage.verifiedStats.learnerStats.map((s) => [s.learnerCode, s]),
+  );
   const dateStamp = reportPackage.generatedAt.slice(0, 10);
 
   for (const letter of reportPackage.parentLetters) {
@@ -152,6 +247,7 @@ export async function buildParentLettersZipBundle(
       stat: statByCode.get(letter.learnerCode),
       programConfig,
       dateStamp,
+      exportOptions,
     });
     const safeName = sanitizeFileName(
       `${learner.gradeClass ? `${learner.gradeClass}_` : ''}${learner.realName}_성장편지`,
@@ -159,7 +255,12 @@ export async function buildParentLettersZipBundle(
     bundleZip.file(`${safeName}.hwpx`, hwpxBytes, { compression: 'DEFLATE' });
   }
 
-  const combinedBytes = await buildCombinedParentLettersHwpx(reportPackage, learners, programConfig);
+  const combinedBytes = await buildCombinedParentLettersHwpx(
+    reportPackage,
+    learners,
+    programConfig,
+    exportOptions,
+  );
   bundleZip.file('학부모용_개별_성장편지_전체모음.hwpx', combinedBytes, {
     compression: 'DEFLATE',
   });

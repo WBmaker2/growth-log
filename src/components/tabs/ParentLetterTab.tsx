@@ -7,6 +7,8 @@ import {
   Mail,
   Pencil,
   Printer,
+  RefreshCw,
+  Scissors,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
@@ -19,13 +21,18 @@ import {
 } from '../../services/export/growthHwpxBuilder';
 import { HWPX_MIMETYPE } from '../../services/export/templates/containerXml';
 import { sanitizeFileName } from '../../services/export/templates/xmlUtils';
+import { LETTER_TONE_META } from '../../services/gemini/growthReportPipeline';
 import { hydrateStudentNameLocally } from '../../services/privacy/learnerAnonymizer';
 import type {
   GrowthReportPackage,
+  HwpxLetterExportOptions,
   LearnerProfile,
   ParentLetterDraft,
+  ParentLetterTone,
   ProgramConfig,
 } from '../../types/growthLog';
+
+const TONE_OPTIONS: ParentLetterTone[] = ['warm_elementary', 'calm_upper', 'formal_notice'];
 
 interface ParentLetterTabProps {
   reportPackage: GrowthReportPackage | null;
@@ -33,7 +40,13 @@ interface ParentLetterTabProps {
   learners: LearnerProfile[];
   showRealNames: boolean;
   isGenerating: boolean;
+  regeneratingCode: string | null;
   onUpdateLetter: (learnerCode: string, next: ParentLetterDraft) => void;
+  onRegenerateSingleLetter: (
+    learnerCode: string,
+    tone: ParentLetterTone,
+    extraRequest?: string,
+  ) => void;
   onGenerateWithGemini: () => void;
   onGenerateOfflineDraft: () => void;
 }
@@ -44,13 +57,21 @@ export function ParentLetterTab({
   learners,
   showRealNames,
   isGenerating,
+  regeneratingCode,
   onUpdateLetter,
+  onRegenerateSingleLetter,
   onGenerateWithGemini,
   onGenerateOfflineDraft,
 }: ParentLetterTabProps) {
   const [activeCode, setActiveCode] = useState<string>('');
   const [isEditing, setIsEditing] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [selectedTone, setSelectedTone] = useState<ParentLetterTone>('warm_elementary');
+  const [extraRequest, setExtraRequest] = useState('');
+  const [hwpxOpts, setHwpxOpts] = useState<HwpxLetterExportOptions>({
+    includeChart: true,
+    includeParentReplyBox: true,
+  });
 
   useEffect(() => {
     if (reportPackage?.parentLetters.length && !activeCode) {
@@ -136,6 +157,7 @@ export function ParentLetterTab({
         stat: activeStat,
         programConfig,
         dateStamp: reportPackage.generatedAt.slice(0, 10),
+        exportOptions: hwpxOpts,
       });
       const fileName = `${sanitizeFileName(activeLearner.realName)}_학부모_성장편지.hwpx`;
       triggerBinaryDownload(bytes, fileName, HWPX_MIMETYPE);
@@ -147,7 +169,12 @@ export function ParentLetterTab({
   const handleDownloadCombined = async () => {
     setBusyAction('combined');
     try {
-      const bytes = await buildCombinedParentLettersHwpx(reportPackage, learners, programConfig);
+      const bytes = await buildCombinedParentLettersHwpx(
+        reportPackage,
+        learners,
+        programConfig,
+        hwpxOpts,
+      );
       triggerBinaryDownload(
         bytes,
         `학부모용_개별_성장편지_모음_${reportPackage.generatedAt.slice(0, 10)}.hwpx`,
@@ -161,7 +188,12 @@ export function ParentLetterTab({
   const handleDownloadZip = async () => {
     setBusyAction('zip');
     try {
-      const bytes = await buildParentLettersZipBundle(reportPackage, learners, programConfig);
+      const bytes = await buildParentLettersZipBundle(
+        reportPackage,
+        learners,
+        programConfig,
+        hwpxOpts,
+      );
       triggerBinaryDownload(
         bytes,
         `학부모_개별_성장편지_일괄_${reportPackage.generatedAt.slice(0, 10)}.zip`,
@@ -172,73 +204,138 @@ export function ParentLetterTab({
     }
   };
 
+  const isRegeneratingActive = regeneratingCode === activeLetter.learnerCode;
+
   return (
     <div className="space-y-4">
-      {/* 상단 툴바 */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCE5E0] bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border ${
-              stigmaHits.length === 0
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                : 'border-rose-200 bg-rose-50 text-rose-900'
-            }`}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {stigmaHits.length === 0
-              ? '강점 중심 화법 · 낙인 표현 0건 검증 통과'
-              : `주의 표현 감지: ${stigmaHits.join(', ')}`}
-          </span>
-          <span className="inline-flex items-center gap-1 text-xs text-[#4A5A53]">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E]" />
-            실명 결합은 .hwpx 출력 시 로컬에서만 실행
-          </span>
+      {/* 상단 툴바 & HWPX 옵션 */}
+      <div className="no-print space-y-3 rounded-2xl border border-[#DCE5E0] bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                stigmaHits.length === 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-rose-200 bg-rose-50 text-rose-900'
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {stigmaHits.length === 0
+                ? '강점 중심 화법 · 낙인 표현 0건 검증 통과'
+                : `주의 표현 감지: ${stigmaHits.join(', ')}`}
+            </span>
+            <span className="inline-flex items-center gap-1 text-xs text-[#4A5A53]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E]" />
+              실명 결합은 .hwpx 출력 시 로컬에서만 실행
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsEditing((prev) => !prev)}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              {isEditing ? '편집 완료' : '편지 문구 편집'}
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !activeLearner}
+              onClick={handleDownloadSingle}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#0F766E] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              현재 학생 .hwpx
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleDownloadCombined}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              전체 모음 .hwpx
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleDownloadZip}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              {busyAction === 'zip' ? 'ZIP 생성 중...' : '개별 편지 일괄 ZIP'}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              인쇄
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsEditing((prev) => !prev)}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            {isEditing ? '편집 완료' : '편지 문구 편집'}
-          </button>
-          <button
-            type="button"
-            disabled={busyAction !== null || !activeLearner}
-            onClick={handleDownloadSingle}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#0F766E] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F766E] hover:bg-emerald-50 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            현재 학생 .hwpx
-          </button>
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={handleDownloadCombined}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            전체 모음 .hwpx
-          </button>
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={handleDownloadZip}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#0D625B] disabled:opacity-50"
-          >
-            <Archive className="h-3.5 w-3.5" />
-            {busyAction === 'zip' ? 'ZIP 생성 중...' : '개별 편지 일괄 ZIP'}
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#C6D4CD] bg-white px-3 py-1.5 text-xs font-semibold text-[#354A42] hover:bg-slate-50"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            인쇄
-          </button>
+        {/* 편지 .hwpx 옵션 & 개별 편지 톤별 부분 재생성 바 */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EEF3F0] pt-3">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-[#354A42]">
+            <span className="font-bold text-[#0F5132]">편지 .hwpx 옵션:</span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={hwpxOpts.includeChart}
+                onChange={(e) => setHwpxOpts((o) => ({ ...o, includeChart: e.target.checked }))}
+                className="h-4 w-4 accent-[#0F766E]"
+              />
+              개별 성장 차트 이미지 삽입
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={hwpxOpts.includeParentReplyBox}
+                onChange={(e) =>
+                  setHwpxOpts((o) => ({ ...o, includeParentReplyBox: e.target.checked }))
+                }
+                className="h-4 w-4 accent-[#0F766E]"
+              />
+              하단 가정 응원 회신란(절취선) 포함
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="편지 어조 선택"
+              value={selectedTone}
+              onChange={(e) => setSelectedTone(e.target.value as ParentLetterTone)}
+              className="min-h-9 rounded-lg border border-[#C6D4CD] bg-white px-2.5 text-xs font-medium text-[#17211D]"
+            >
+              {TONE_OPTIONS.map((tone) => (
+                <option key={tone} value={tone}>
+                  {LETTER_TONE_META[tone].label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              aria-label="개별 편지 재생성 추가 요청"
+              placeholder="추가 요청 (예: 발표 자신감 강조)"
+              value={extraRequest}
+              onChange={(e) => setExtraRequest(e.target.value)}
+              className="min-h-9 w-48 rounded-lg border border-[#C6D4CD] px-2.5 text-xs"
+            />
+            <button
+              type="button"
+              disabled={isRegeneratingActive || isGenerating}
+              onClick={() =>
+                onRegenerateSingleLetter(activeLetter.learnerCode, selectedTone, extraRequest)
+              }
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRegeneratingActive ? 'animate-spin' : ''}`} />
+              {isRegeneratingActive ? '재생성 중...' : '이 학생 편지만 재생성'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -417,7 +514,7 @@ export function ParentLetterTab({
                 <Sparkles className="h-4 w-4 text-emerald-700" />
                 이번 학기 교실에서 반짝였던 성장 순간
               </h3>
-              <ul className="mt-3 space-y-2 pl-5 list-disc text-[#1F312A]">
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-[#1F312A]">
                 {activeLetter.observedMoments.map((moment, idx) => (
                   <li key={idx}>{hydrate(moment)}</li>
                 ))}
@@ -442,6 +539,28 @@ export function ParentLetterTab({
               {reportPackage.generatedAt.slice(0, 10)} · {programConfig.schoolName}{' '}
               {programConfig.instructorName} 올림
             </footer>
+
+            {/* 선택형 가정 응원 회신란 미리보기 */}
+            {hwpxOpts.includeParentReplyBox && (
+              <div className="mt-6 pt-2">
+                <div className="flex items-center gap-2 text-[11px] font-semibold text-[#7A7260]">
+                  <Scissors className="h-3.5 w-3.5" />
+                  <div className="flex-1 border-b border-dashed border-[#C7BEA6]" />
+                  <span>절 취 선</span>
+                  <div className="flex-1 border-b border-dashed border-[#C7BEA6]" />
+                </div>
+                <div className="mt-3 rounded-xl border border-[#DDD5BF] bg-white p-4">
+                  <div className="text-xs font-bold text-[#0F5132]">
+                    가정에서 {showRealNames && activeLearner ? activeLearner.realName : activeLetter.learnerCode}{' '}
+                    학생과 학교에 전하는 응원 한마디 (학부모 회신란)
+                  </div>
+                  <div className="mt-3 h-14 rounded-lg border border-dashed border-[#DDD5BF] bg-[#FCFBF7]" />
+                  <div className="mt-2 text-right text-xs text-[#5A6760]">
+                    보호자 서명: ___________________ (인)
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </article>

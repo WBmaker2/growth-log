@@ -1,4 +1,5 @@
 import type {
+  HwpxLetterExportOptions,
   LearnerGrowthStats,
   LearnerProfile,
   ParentLetterDraft,
@@ -8,13 +9,24 @@ import {
   countUnreplacedPlaceholders,
   hydrateStudentNameLocally,
 } from '../../privacy/learnerAnonymizer';
-import { createParagraphXml, createTableXml, escapeXml } from './xmlUtils';
+import {
+  createImageParagraphXml,
+  createParagraphXml,
+  createTableXml,
+  escapeXml,
+} from './xmlUtils';
 
 export interface HydratedParentLetterEntry {
   letter: ParentLetterDraft;
   learner: LearnerProfile;
   stat?: LearnerGrowthStats;
+  chartBinaryItemId?: string;
 }
+
+export const DEFAULT_LETTER_HWPX_OPTIONS: HwpxLetterExportOptions = {
+  includeChart: true,
+  includeParentReplyBox: true,
+};
 
 const SECTION_OPEN_PREFIX = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <hs:sec xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head">
@@ -34,24 +46,27 @@ const SECTION_OPEN_PREFIX = `<?xml version="1.0" encoding="UTF-8" standalone="ye
 /**
  * 학부모용 따뜻한 개별 성장 편지 section0.xml 빌더
  * - 브라우저 로컬에서만 {{STUDENT_NAME}}을 학생 실명으로 치환
- * - 치환 누락(0건 초과) 시 예외를 발생시켜 안전 보장
+ * - 선택형 개별 성장 차트 이미지(<hp:pic>) 및 가정 응원 회신란(절취선) 포함
  */
 export function buildParentLettersSectionXml(
   entries: HydratedParentLetterEntry[],
   programConfig: ProgramConfig,
   dateStamp: string,
+  options: Partial<HwpxLetterExportOptions> = {},
 ): { sectionXml: string; previewText: string } {
   if (entries.length === 0) {
     throw new Error('출력할 학부모 성장 편지가 없습니다.');
   }
 
+  const opts = { ...DEFAULT_LETTER_HWPX_OPTIONS, ...options };
   const blocks: string[] = [];
   const previewLines: string[] = [];
   let paraId = 20;
   let tableId = 2001;
+  let picId = 4001;
 
   entries.forEach((entry, index) => {
-    const { letter, learner, stat } = entry;
+    const { letter, learner, stat, chartBinaryItemId } = entry;
     const hydrate = (text: string) => hydrateStudentNameLocally(text, learner.realName);
 
     const headerTitle = `${programConfig.semester} 기초학력 성장 편지`;
@@ -81,7 +96,6 @@ export function buildParentLettersSectionXml(
       }),
     );
 
-    // 한 학기 참여 & 성장 요약 미니 카드 표
     const attendanceText = stat
       ? `${stat.attendedSessions + stat.lateSessions}회 참여 (출석률 ${stat.attendanceRate}%)`
       : '성실히 참여';
@@ -106,6 +120,20 @@ export function buildParentLettersSectionXml(
     });
     blocks.push(summaryCard.xml);
     paraId = summaryCard.nextParaId;
+
+    // 개별 성장 꺾은선 차트 임베딩
+    if (opts.includeChart && chartBinaryItemId) {
+      blocks.push(
+        createImageParagraphXml({
+          id: paraId,
+          picId: picId++,
+          binaryItemId: chartBinaryItemId,
+          widthHwp: 42000,
+          heightHwp: 14800,
+        }),
+      );
+      paraId += 1;
+    }
 
     const greeting = hydrate(letter.greeting);
     const opening = hydrate(letter.openingMessage);
@@ -165,6 +193,33 @@ export function buildParentLettersSectionXml(
         { id: paraId++, paraPrIDRef: 5, charPrIDRef: 5 },
       ),
     );
+
+    // 선택형 가정 응원 회신란 (절취선)
+    if (opts.includeParentReplyBox) {
+      blocks.push(
+        createParagraphXml(
+          '✂ - - - - - - - - - - - - - - - - - - - - 절  취  선 - - - - - - - - - - - - - - - - - - - -',
+          { id: paraId++, paraPrIDRef: 1, charPrIDRef: 5 },
+        ),
+      );
+      const replyTable = createTableXml({
+        id: tableId++,
+        headers: [`가정에서 ${learner.realName} 학생과 학교에 전하는 응원 한마디 (학부모 회신란)`],
+        rows: [
+          [
+            {
+              text: '가정에서 칭찬해 주고 싶은 점이나 다음 학기에 바라는 점:                                                                                                         보호자 서명:                 (인)',
+              align: 'left',
+            },
+          ],
+        ],
+        colWidths: [48188],
+        startParaId: paraId,
+        rowHeight: 4200,
+      });
+      blocks.push(replyTable.xml);
+      paraId = replyTable.nextParaId;
+    }
 
     previewLines.push(
       `[${learner.realName}] ${greeting}`,

@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Database,
+  Download,
   FileText,
   KeyRound,
   Lock,
@@ -10,7 +11,9 @@ import {
   ShieldCheck,
   Sparkles,
   Sprout,
+  Users,
 } from 'lucide-react';
+import { BatchSessionModal } from './components/BatchSessionModal';
 import { LearnerSidebar } from './components/LearnerSidebar';
 import { AddLearnerDialog, BackupDialog, SettingsDialog } from './components/Modals';
 import { GrowthChartTab } from './components/tabs/GrowthChartTab';
@@ -19,8 +22,14 @@ import { ParentLetterTab } from './components/tabs/ParentLetterTab';
 import { WeeklyMemoInputCard } from './components/WeeklyMemoInputCard';
 import { useGrowthTracker } from './hooks/useGrowthTracker';
 import { generateLearnerCode } from './services/privacy/learnerAnonymizer';
+import type { ReportPresetType } from './types/growthLog';
 
 type ActiveTab = 'chart' | 'report' | 'letter';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 const TABS: Array<{ id: ActiveTab; label: string; icon: typeof BarChart3 }> = [
   { id: 'chart', label: '성장 차트 & 주간 기록', icon: BarChart3 },
@@ -32,8 +41,26 @@ export default function App() {
   const tracker = useGrowthTracker();
   const [activeTab, setActiveTab] = useState<ActiveTab>('chart');
   const [addLearnerOpen, setAddLearnerOpen] = useState(false);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    await installPrompt.userChoice;
+    setInstallPrompt(null);
+  };
 
   const selectedLearnerMemos = useMemo(() => {
     if (!tracker.selectedLearner) return [];
@@ -45,20 +72,32 @@ export default function App() {
     return tracker.scores.filter((s) => s.learnerId === tracker.selectedLearner?.id);
   }, [tracker.scores, tracker.selectedLearner]);
 
+  const latestBottleneck = useMemo(() => {
+    const sorted = [...selectedLearnerMemos]
+      .filter((m) => m.attendance !== '결석' && m.bottleneck.trim().length > 1)
+      .sort((a, b) => b.weekNumber - a.weekNumber || b.sessionDate.localeCompare(a.sessionDate));
+    return sorted[0]?.bottleneck ?? null;
+  }, [selectedLearnerMemos]);
+
   const nextWeekNumber = useMemo(() => {
     if (selectedLearnerMemos.length === 0) return 1;
     return Math.max(...selectedLearnerMemos.map((m) => m.weekNumber)) + 1;
   }, [selectedLearnerMemos]);
 
-  const handleGenerateGemini = async () => {
-    const result = await tracker.generateWithGemini();
+  const globalNextWeek = useMemo(() => {
+    if (tracker.memos.length === 0) return 1;
+    return Math.max(...tracker.memos.map((m) => m.weekNumber)) + 1;
+  }, [tracker.memos]);
+
+  const handleGenerateGemini = async (preset?: ReportPresetType) => {
+    const result = await tracker.generateWithGemini(preset);
     if (result) {
       setActiveTab('report');
     }
   };
 
-  const handleGenerateOffline = () => {
-    const result = tracker.generateOfflineDraft();
+  const handleGenerateOffline = (preset?: ReportPresetType) => {
+    const result = tracker.generateOfflineDraft(preset);
     if (result) {
       setActiveTab('report');
     }
@@ -99,6 +138,26 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={() => void handleInstallPwa()}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                오프라인 앱 설치
+              </button>
+            )}
+            {tracker.learners.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(true)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#0F766E] bg-[#F3FAF7] px-3 py-1.5 text-xs font-bold text-[#0F5132] hover:bg-emerald-100"
+              >
+                <Users className="h-3.5 w-3.5" />
+                일괄 출석·점수
+              </button>
+            )}
             <button
               type="button"
               onClick={tracker.loadSampleData}
@@ -130,7 +189,7 @@ export default function App() {
             <button
               type="button"
               disabled={tracker.isGenerating || tracker.learners.length === 0}
-              onClick={handleGenerateGemini}
+              onClick={() => void handleGenerateGemini()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#0D625B] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Sparkles className="h-4 w-4" />
@@ -221,7 +280,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={handleGenerateOffline}
+                onClick={() => handleGenerateOffline()}
                 className="mt-2.5 min-h-9 w-full rounded-lg border border-[#C6D4CD] bg-[#F7FAF8] px-3 py-1.5 text-xs font-semibold text-[#0F5132] hover:bg-emerald-50"
               >
                 API 없이 오프라인 초안 즉시 완성
@@ -231,7 +290,7 @@ export default function App() {
         </div>
 
         {/* 우측 메인 콘텐츠 */}
-        <div className="space-y-5 min-w-0">
+        <div className="min-w-0 space-y-5">
           {!tracker.isLoaded ? (
             <div className="rounded-2xl border border-[#DCE5E0] bg-white p-12 text-center text-sm text-[#4A5A53]">
               로컬 IndexedDB에서 학기 누적 기록을 불러오는 중...
@@ -274,6 +333,7 @@ export default function App() {
                   learner={tracker.selectedLearner}
                   allLearners={tracker.learners}
                   learnerScores={selectedLearnerScores}
+                  latestBottleneck={latestBottleneck}
                   nextWeekNumber={nextWeekNumber}
                   showRealNames={tracker.showRealNames}
                   onAddMemo={tracker.addWeeklyMemo}
@@ -337,9 +397,12 @@ export default function App() {
                     reportPackage={tracker.reportPackage}
                     programConfig={tracker.programConfig}
                     learners={tracker.learners}
+                    easyReadHandoff={tracker.easyReadHandoff}
+                    reportPreset={tracker.reportPreset}
                     isGenerating={tracker.isGenerating}
+                    onSelectPreset={tracker.setReportPreset}
                     onUpdateReport={tracker.updateOfficialReport}
-                    onGenerateWithGemini={handleGenerateGemini}
+                    onGenerateWithGemini={(preset) => void handleGenerateGemini(preset)}
                     onGenerateOfflineDraft={handleGenerateOffline}
                   />
                 )}
@@ -351,9 +414,13 @@ export default function App() {
                     learners={tracker.learners}
                     showRealNames={tracker.showRealNames}
                     isGenerating={tracker.isGenerating}
+                    regeneratingCode={tracker.regeneratingCode}
                     onUpdateLetter={tracker.updateParentLetter}
-                    onGenerateWithGemini={handleGenerateGemini}
-                    onGenerateOfflineDraft={handleGenerateOffline}
+                    onRegenerateSingleLetter={(code, tone, req) =>
+                      void tracker.regenerateLetterForLearner(code, tone, req)
+                    }
+                    onGenerateWithGemini={() => void handleGenerateGemini()}
+                    onGenerateOfflineDraft={() => handleGenerateOffline()}
                   />
                 )}
               </div>
@@ -362,12 +429,23 @@ export default function App() {
         </div>
       </main>
 
-      {/* 네이티브 <dialog> 모달 3종 */}
+      {/* 네이티브 <dialog> 모달 4종 */}
       <AddLearnerDialog
         open={addLearnerOpen}
         nextCode={generateLearnerCode(tracker.learners.length)}
         onClose={() => setAddLearnerOpen(false)}
         onSubmit={tracker.addLearner}
+      />
+
+      <BatchSessionModal
+        open={batchModalOpen}
+        learners={tracker.learners}
+        scores={tracker.scores}
+        defaultWeekNumber={globalNextWeek}
+        showRealNames={tracker.showRealNames}
+        onClose={() => setBatchModalOpen(false)}
+        onBatchAddMemos={tracker.batchAddMemos}
+        onBatchUpsertScores={tracker.batchUpsertScores}
       />
 
       <SettingsDialog

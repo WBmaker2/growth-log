@@ -4,10 +4,15 @@ import {
   CalendarCheck,
   CheckCircle2,
   ClipboardPenLine,
+  History,
+  Mic,
+  MicOff,
   ShieldAlert,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
+import { ACHIEVEMENT_QUICK_CHIPS, EMOTION_QUICK_CHIPS } from '../data/quickMemoPresets';
+import { useSpeechDictation } from '../hooks/useSpeechDictation';
 import { scanFieldsForPii } from '../services/privacy/piiRedactor';
 import type {
   AttendanceStatus,
@@ -26,6 +31,7 @@ interface WeeklyMemoInputCardProps {
   learner: LearnerProfile;
   allLearners: LearnerProfile[];
   learnerScores: DiagnosticScore[];
+  latestBottleneck?: string | null;
   nextWeekNumber: number;
   showRealNames: boolean;
   onAddMemo: (memo: Omit<WeeklyMemo, 'id' | 'createdAt'>) => void;
@@ -44,12 +50,14 @@ export function WeeklyMemoInputCard({
   learner,
   allLearners,
   learnerScores,
+  latestBottleneck,
   nextWeekNumber,
   showRealNames,
   onAddMemo,
   onSaveScore,
 }: WeeklyMemoInputCardProps) {
   const todayStr = new Date().toISOString().slice(0, 10);
+  const speech = useSpeechDictation();
 
   const [weekNumber, setWeekNumber] = useState(nextWeekNumber);
   const [sessionDate, setSessionDate] = useState(todayStr);
@@ -62,26 +70,33 @@ export function WeeklyMemoInputCard({
   const [bottleneck, setBottleneck] = useState('');
   const [emotionAttitude, setEmotionAttitude] = useState('');
 
-  // 진단 점수 빠른 입력 상태
+  // 진단 점수 빠른 입력 상태 (복수 영역 선택 지원)
   const [scorePhase, setScorePhase] = useState<DiagnosticPhase>('사전');
+  const [scoreDomain, setScoreDomain] = useState<DiagnosticDomain>(learner.primaryDomain);
   const [scoreValue, setScoreValue] = useState<string>('');
   const [scoreDate, setScoreDate] = useState(todayStr);
   const [showScoreForm, setShowScoreForm] = useState(false);
 
+  const availableScoreDomains = useMemo(() => {
+    const set = new Set<DiagnosticDomain>([learner.primaryDomain, ...(learner.supportDomains ?? [])]);
+    return Array.from(set);
+  }, [learner.primaryDomain, learner.supportDomains]);
+
   useEffect(() => {
     setWeekNumber(nextWeekNumber);
     setDomain(learner.primaryDomain);
+    setScoreDomain(learner.primaryDomain);
   }, [learner.id, learner.primaryDomain, nextWeekNumber]);
 
   useEffect(() => {
     const existing = learnerScores.find(
-      (s) => s.phase === scorePhase && s.domain === learner.primaryDomain,
+      (s) => s.phase === scorePhase && s.domain === scoreDomain,
     );
     setScoreValue(existing ? String(existing.score) : '');
     if (existing?.assessedDate) {
       setScoreDate(existing.assessedDate);
     }
-  }, [learner.id, learner.primaryDomain, learnerScores, scorePhase]);
+  }, [learner.id, scoreDomain, learnerScores, scorePhase]);
 
   const redactionContext = useMemo(
     () => ({
@@ -115,7 +130,6 @@ export function WeeklyMemoInputCard({
     e.preventDefault();
     if (!learningContent.trim() && !achievementPoint.trim()) return;
 
-    // 전송 전 안전 차단: PII가 남아 있으면 자동 비식별화 적용 후 저장 안내
     if (piiScan.hasBlockingPii) {
       handleAutoSanitize();
       return;
@@ -149,16 +163,21 @@ export function WeeklyMemoInputCard({
     onSaveScore({
       learnerId: learner.id,
       phase: scorePhase,
-      domain: learner.primaryDomain,
+      domain: scoreDomain,
       score: numeric,
       cutoffScore: learner.cutoffScore,
       assessedDate: scoreDate,
     });
   };
 
+  const appendText = (current: string, addition: string) =>
+    current.trim() ? `${current.trim()} · ${addition}` : addition;
+
   const displayName = showRealNames
     ? `${learner.realName} (${learner.code})`
-    : `${learner.code} (${learner.primaryDomain} 중점)`;
+    : `${learner.code} (${availableScoreDomains.join('·')} 중점)`;
+
+  const quickAchievementChips = ACHIEVEMENT_QUICK_CHIPS[domain] ?? ACHIEVEMENT_QUICK_CHIPS['읽기'];
 
   return (
     <section
@@ -188,7 +207,30 @@ export function WeeklyMemoInputCard({
         </button>
       </div>
 
-      {/* 사전·중간·사후 진단 점수 입력 패널 */}
+      {/* 지난주 보완점 1클릭 참조 배너 */}
+      {latestBottleneck && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs text-amber-950">
+          <div className="flex items-center gap-2">
+            <History className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <span>
+              <strong>지난 회차 보완점:</strong> {latestBottleneck}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setLearningContent((prev) =>
+                prev.trim() ? prev : `전 차시 연계 복습: ${latestBottleneck}`,
+              )
+            }
+            className="rounded-md bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 border border-amber-300 hover:bg-amber-100"
+          >
+            이번 주 학습내용에 불러오기
+          </button>
+        </div>
+      )}
+
+      {/* 사전·중간·사후 진단 점수 입력 패널 (복수 영역 지원) */}
       {showScoreForm && (
         <form
           onSubmit={handleScoreSubmit}
@@ -196,6 +238,25 @@ export function WeeklyMemoInputCard({
           className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4"
         >
           <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label htmlFor="diag-score-domain" className="block text-xs font-semibold text-[#0F5132]">
+                진단 영역
+              </label>
+              <select
+                id="diag-score-domain"
+                value={scoreDomain}
+                onChange={(e) => setScoreDomain(e.target.value as DiagnosticDomain)}
+                className="mt-1 min-h-10 rounded-lg border border-[#C6D4CD] bg-white px-2.5 text-sm"
+              >
+                {DOMAINS.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                    {availableScoreDomains.includes(d) ? ' ★' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <fieldset className="flex items-center gap-2">
               <legend className="mb-1 text-xs font-semibold text-[#0F5132]">진단 시기</legend>
               <div className="flex gap-1.5">
@@ -235,7 +296,7 @@ export function WeeklyMemoInputCard({
                 placeholder="예: 78"
                 value={scoreValue}
                 onChange={(e) => setScoreValue(e.target.value)}
-                className="tabular-nums mt-1 min-h-10 w-28 rounded-lg border border-[#C6D4CD] bg-white px-3 text-sm"
+                className="tabular-nums mt-1 min-h-10 w-24 rounded-lg border border-[#C6D4CD] bg-white px-3 text-sm"
               />
             </div>
 
@@ -256,7 +317,7 @@ export function WeeklyMemoInputCard({
               type="submit"
               className="min-h-10 rounded-lg bg-[#0F766E] px-4 text-xs font-semibold text-white hover:bg-[#0D625B]"
             >
-              {scorePhase} 점수 저장
+              {scoreDomain} {scorePhase} 저장
             </button>
           </div>
         </form>
@@ -292,6 +353,12 @@ export function WeeklyMemoInputCard({
             </button>
           </div>
         </div>
+      )}
+
+      {speech.speechError && (
+        <p role="status" className="mt-3 text-xs font-medium text-amber-800">
+          {speech.speechError}
+        </p>
       )}
 
       <form onSubmit={handleMemoSubmit} className="mt-4 space-y-4">
@@ -395,9 +462,34 @@ export function WeeklyMemoInputCard({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
-            <label htmlFor="memo-content" className="block text-xs font-semibold text-[#354A42]">
-              학습 내용 <span className="text-rose-600">*</span>
-            </label>
+            <div className="flex items-center justify-between">
+              <label htmlFor="memo-content" className="block text-xs font-semibold text-[#354A42]">
+                학습 내용 <span className="text-rose-600">*</span>
+              </label>
+              {speech.isSupported && (
+                <button
+                  type="button"
+                  aria-pressed={speech.activeField === 'content'}
+                  onClick={() =>
+                    speech.toggleDictation('content', (spoken) =>
+                      setLearningContent((prev) => appendText(prev, spoken)),
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                    speech.activeField === 'content'
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-[#EFF4F1] text-[#354A42] hover:bg-emerald-100'
+                  }`}
+                >
+                  {speech.activeField === 'content' ? (
+                    <MicOff className="h-3 w-3" />
+                  ) : (
+                    <Mic className="h-3 w-3" />
+                  )}
+                  {speech.activeField === 'content' ? '듣는 중...' : '음성 입력'}
+                </button>
+              )}
+            </div>
             <input
               id="memo-content"
               name="learningContent"
@@ -411,13 +503,38 @@ export function WeeklyMemoInputCard({
           </div>
 
           <div>
-            <label
-              htmlFor="memo-achievement"
-              className="flex items-center gap-1 text-xs font-semibold text-[#0F766E]"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              오늘의 성취 포인트 (학부모 편지 핵심 소재) <span className="text-rose-600">*</span>
-            </label>
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="memo-achievement"
+                className="flex items-center gap-1 text-xs font-semibold text-[#0F766E]"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                오늘의 성취 포인트 <span className="text-rose-600">*</span>
+              </label>
+              {speech.isSupported && (
+                <button
+                  type="button"
+                  aria-pressed={speech.activeField === 'achievement'}
+                  onClick={() =>
+                    speech.toggleDictation('achievement', (spoken) =>
+                      setAchievementPoint((prev) => appendText(prev, spoken)),
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                    speech.activeField === 'achievement'
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  }`}
+                >
+                  {speech.activeField === 'achievement' ? (
+                    <MicOff className="h-3 w-3" />
+                  ) : (
+                    <Mic className="h-3 w-3" />
+                  )}
+                  {speech.activeField === 'achievement' ? '듣는 중...' : '음성 입력'}
+                </button>
+              )}
+            </div>
             <input
               id="memo-achievement"
               name="achievementPoint"
@@ -428,11 +545,23 @@ export function WeeklyMemoInputCard({
               onChange={(e) => setAchievementPoint(e.target.value)}
               className="mt-1 min-h-11 w-full rounded-lg border border-emerald-300 bg-emerald-50/30 px-3 text-base"
             />
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {quickAchievementChips.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setAchievementPoint((prev) => appendText(prev, chip))}
+                  className="rounded-full border border-emerald-200 bg-emerald-50/70 px-2.5 py-0.5 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100"
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div>
             <label htmlFor="memo-bottleneck" className="block text-xs font-semibold text-[#354A42]">
-              막힌 부분 / 다음 보완점
+              막힌 부분 / 다음 보완점 (easy-read 연계 소재)
             </label>
             <input
               id="memo-bottleneck"
@@ -458,6 +587,18 @@ export function WeeklyMemoInputCard({
               onChange={(e) => setEmotionAttitude(e.target.value)}
               className="mt-1 min-h-11 w-full rounded-lg border border-[#C6D4CD] px-3 text-base"
             />
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {EMOTION_QUICK_CHIPS.slice(0, 2).map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setEmotionAttitude((prev) => appendText(prev, chip))}
+                  className="rounded-full border border-[#DCE5E0] bg-[#F7FAF8] px-2.5 py-0.5 text-[11px] font-medium text-[#354A42] hover:bg-slate-100"
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -466,7 +607,7 @@ export function WeeklyMemoInputCard({
             {piiScan.hasBlockingPii ? (
               <>
                 <ShieldAlert className="h-4 w-4 text-rose-600" />
-                <span className="text-rose-700 font-medium">
+                <span className="font-medium text-rose-700">
                   저장 전 [비식별 자동 치환]을 누르거나 민감 정보를 수정해 주세요.
                 </span>
               </>

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { buildSampleWorkspace } from '../data/sampleWorkspace';
 import {
+  buildEasyReadHandoff,
   buildLocalDeterministicDraft,
+  regenerateSingleParentLetter,
+  REPORT_PRESET_META,
   runGrowthReportPipeline,
   type PipelineProgress,
 } from '../services/gemini/growthReportPipeline';
@@ -28,7 +31,9 @@ import type {
   LearnerProfile,
   OfficialReportDraft,
   ParentLetterDraft,
+  ParentLetterTone,
   ProgramConfig,
+  ReportPresetType,
   WeeklyMemo,
 } from '../types/growthLog';
 
@@ -49,16 +54,18 @@ export function useGrowthTracker() {
 
   const [selectedLearnerId, setSelectedLearnerId] = useState<string | null>(null);
   const [showRealNames, setShowRealNames] = useState<boolean>(false);
+  const [reportPreset, setReportPreset] = useState<ReportPresetType>('dodream_result');
+  const [letterTone, setLetterTone] = useState<ParentLetterTone>('warm_elementary');
 
   const [apiKey, setApiKeyState] = useState<string>('');
   const [persistApiKey, setPersistApiKey] = useState<boolean>(false);
 
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [regeneratingCode, setRegeneratingCode] = useState<string | null>(null);
   const [pipelineProgress, setPipelineProgress] = useState<PipelineProgress | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // 초기 IndexedDB 로드 및 저장된 API 키 로드
   useEffect(() => {
     let cancelled = false;
     const storedKey = loadStoredApiKey();
@@ -74,6 +81,9 @@ export function useGrowthTracker() {
           setScores(saved.scores ?? []);
           setMemos(saved.memos ?? []);
           setReportPackage(saved.reportPackage ?? null);
+          if (saved.reportPackage?.presetType) {
+            setReportPreset(saved.reportPackage.presetType);
+          }
           setSelectedLearnerId(saved.learners?.[0]?.id ?? null);
         }
         setIsLoaded(true);
@@ -89,7 +99,6 @@ export function useGrowthTracker() {
     };
   }, []);
 
-  // 변경 사항 IndexedDB 자동 영구 저장
   useEffect(() => {
     if (!isLoaded) return;
     saveWorkspaceToDb({
@@ -106,6 +115,11 @@ export function useGrowthTracker() {
   const groupStats = useMemo(
     () => calculateGroupGrowthStats(learners, scores, memos),
     [learners, scores, memos],
+  );
+
+  const easyReadHandoff = useMemo(
+    () => buildEasyReadHandoff(learners, memos, groupStats),
+    [learners, memos, groupStats],
   );
 
   const selectedLearner = useMemo(
@@ -129,16 +143,21 @@ export function useGrowthTracker() {
       realName: string;
       gradeClass: string;
       primaryDomain: DiagnosticDomain;
+      supportDomains?: DiagnosticDomain[];
       targetGoal: string;
       cutoffScore: number;
     }) => {
       const nextCode = generateLearnerCode(learners.length);
+      const supportDomains = Array.from(
+        new Set([input.primaryDomain, ...(input.supportDomains ?? [])]),
+      );
       const created: LearnerProfile = {
         id: createId('learner'),
         code: nextCode,
         realName: input.realName.trim(),
         gradeClass: input.gradeClass.trim(),
         primaryDomain: input.primaryDomain,
+        supportDomains,
         targetGoal: input.targetGoal.trim() || `${input.primaryDomain} 기초학력 도달 목표 달성`,
         cutoffScore: Math.max(0, Math.min(100, input.cutoffScore)),
         createdAt: new Date().toISOString(),
@@ -215,7 +234,50 @@ export function useGrowthTracker() {
           },
         ];
       });
-      notify(`${input.phase} 진단 점수(${clampedScore}점)가 저장되었습니다.`);
+      notify(`${input.domain} ${input.phase} 진단 점수(${clampedScore}점)가 저장되었습니다.`);
+    },
+    [notify],
+  );
+
+  const batchUpsertScores = useCallback(
+    (
+      entries: Array<{
+        learnerId: string;
+        phase: DiagnosticPhase;
+        domain: DiagnosticDomain;
+        score: number;
+        cutoffScore: number;
+        assessedDate: string;
+      }>,
+    ) => {
+      setScores((prev) => {
+        const next = [...prev];
+        for (const entry of entries) {
+          const clampedScore = Math.max(0, Math.min(100, entry.score));
+          const idx = next.findIndex(
+            (s) =>
+              s.learnerId === entry.learnerId &&
+              s.phase === entry.phase &&
+              s.domain === entry.domain,
+          );
+          if (idx >= 0) {
+            next[idx] = {
+              ...next[idx],
+              score: clampedScore,
+              cutoffScore: entry.cutoffScore,
+              assessedDate: entry.assessedDate,
+            };
+          } else {
+            next.push({
+              id: createId('score'),
+              ...entry,
+              score: clampedScore,
+            });
+          }
+        }
+        return next;
+      });
+      notify(`진단 점수 ${entries.length}건이 일괄 저장되었습니다.`);
     },
     [notify],
   );
@@ -230,6 +292,20 @@ export function useGrowthTracker() {
       setMemos((prev) => [...prev, created]);
       notify(`${input.weekNumber}주차 지도 메모가 로컬 저장소에 누적되었습니다.`);
       return created;
+    },
+    [notify],
+  );
+
+  const batchAddMemos = useCallback(
+    (items: Array<Omit<WeeklyMemo, 'id' | 'createdAt'>>) => {
+      const now = new Date().toISOString();
+      const created = items.map((item) => ({
+        ...item,
+        id: createId('memo'),
+        createdAt: now,
+      }));
+      setMemos((prev) => [...prev, ...created]);
+      notify(`소집단 일괄 지도 기록 ${created.length}건이 저장되었습니다.`);
     },
     [notify],
   );
@@ -258,69 +334,119 @@ export function useGrowthTracker() {
     });
   }, []);
 
-  const generateWithGemini = useCallback(async () => {
-    if (learners.length === 0) {
-      setErrorMessage('먼저 학습자와 주간 지도 기록을 1명 이상 등록해 주세요.');
-      return null;
-    }
-    if (!apiKey.trim()) {
-      setErrorMessage(
-        'Google AI Studio API 키가 설정되지 않았습니다. 상단 [API 설정]에서 키를 입력하거나 [오프라인 초안 생성]을 이용해 보세요.',
-      );
-      return null;
-    }
+  const generateWithGemini = useCallback(
+    async (overridePreset?: ReportPresetType) => {
+      const activePreset = overridePreset ?? reportPreset;
+      if (overridePreset) setReportPreset(overridePreset);
 
-    setIsGenerating(true);
-    setErrorMessage(null);
-    try {
-      const pkg = await runGrowthReportPipeline({
-        apiKey,
-        programConfig,
-        learners,
-        scores,
-        memos,
-        onProgress: setPipelineProgress,
-      });
-      setReportPackage(pkg);
-      notify(
-        'Gemini 3.5 Flash-Lite 2단계 파이프라인으로 두드림 보고서와 학부모 성장 편지가 생성되었습니다.',
-      );
-      return pkg;
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : '리포트 생성 중 알 수 없는 오류가 발생했습니다.';
-      setErrorMessage(`AI 리포트 생성 오류: ${msg}`);
-      return null;
-    } finally {
-      setIsGenerating(false);
-      setPipelineProgress(null);
-    }
-  }, [apiKey, learners, memos, notify, programConfig, scores]);
+      if (learners.length === 0) {
+        setErrorMessage('먼저 학습자와 주간 지도 기록을 1명 이상 등록해 주세요.');
+        return null;
+      }
+      if (!apiKey.trim()) {
+        setErrorMessage(
+          'Google AI Studio API 키가 설정되지 않았습니다. 상단 [API 설정]에서 키를 입력하거나 [오프라인 초안 생성]을 이용해 보세요.',
+        );
+        return null;
+      }
 
-  const generateOfflineDraft = useCallback(() => {
-    if (learners.length === 0) {
-      setErrorMessage('먼저 학습자와 주간 지도 기록을 1명 이상 등록해 주세요.');
-      return null;
-    }
-    try {
-      const pkg = buildLocalDeterministicDraft({
-        programConfig,
-        learners,
-        scores,
-        memos,
-      });
-      setReportPackage(pkg);
-      notify(
-        '누적 메모와 결정론적 통계로 두드림 보고서·학부모 성장 편지 초안을 즉시 완성했습니다.',
-      );
-      return pkg;
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : '초안 생성에 실패했습니다.');
-      return null;
-    }
-  }, [learners, memos, notify, programConfig, scores]);
+      setIsGenerating(true);
+      setErrorMessage(null);
+      try {
+        const pkg = await runGrowthReportPipeline({
+          apiKey,
+          programConfig,
+          learners,
+          scores,
+          memos,
+          presetType: activePreset,
+          letterTone,
+          onProgress: setPipelineProgress,
+        });
+        setReportPackage(pkg);
+        notify(
+          `Gemini 3.5 Flash-Lite로 '${REPORT_PRESET_META[activePreset].label}'와 학부모 성장 편지가 생성되었습니다.`,
+        );
+        return pkg;
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : '리포트 생성 중 알 수 없는 오류가 발생했습니다.';
+        setErrorMessage(`AI 리포트 생성 오류: ${msg}`);
+        return null;
+      } finally {
+        setIsGenerating(false);
+        setPipelineProgress(null);
+      }
+    },
+    [apiKey, learners, letterTone, memos, notify, programConfig, reportPreset, scores],
+  );
+
+  const generateOfflineDraft = useCallback(
+    (overridePreset?: ReportPresetType) => {
+      const activePreset = overridePreset ?? reportPreset;
+      if (overridePreset) setReportPreset(overridePreset);
+
+      if (learners.length === 0) {
+        setErrorMessage('먼저 학습자와 주간 지도 기록을 1명 이상 등록해 주세요.');
+        return null;
+      }
+      try {
+        const pkg = buildLocalDeterministicDraft({
+          programConfig,
+          learners,
+          scores,
+          memos,
+          presetType: activePreset,
+          letterTone,
+        });
+        setReportPackage(pkg);
+        notify(
+          `'${REPORT_PRESET_META[activePreset].label}' 및 학부모 성장 편지 초안을 즉시 완성했습니다.`,
+        );
+        return pkg;
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : '초안 생성에 실패했습니다.');
+        return null;
+      }
+    },
+    [learners, letterTone, memos, notify, programConfig, reportPreset, scores],
+  );
+
+  const regenerateLetterForLearner = useCallback(
+    async (learnerCode: string, tone: ParentLetterTone, extraRequest?: string) => {
+      const learner = learners.find((l) => l.code === learnerCode);
+      if (!learner) return;
+
+      setRegeneratingCode(learnerCode);
+      setErrorMessage(null);
+      try {
+        const updated = await regenerateSingleParentLetter({
+          apiKey,
+          programConfig,
+          learner,
+          allLearners: learners,
+          scores,
+          memos,
+          tone,
+          extraRequest,
+        });
+        setLetterTone(tone);
+        updateParentLetter(learnerCode, updated);
+        notify(
+          `${learnerCode}의 학부모 성장 편지가 선택한 어조로 재생성되었습니다.${apiKey.trim() ? ' (Gemini AI)' : ' (오프라인 초안)'}`,
+        );
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : '개별 편지 재생성에 실패했습니다.',
+        );
+      } finally {
+        setRegeneratingCode(null);
+      }
+    },
+    [apiKey, learners, memos, notify, programConfig, scores, updateParentLetter],
+  );
 
   const loadSampleData = useCallback(() => {
     const sample = buildSampleWorkspace();
@@ -357,7 +483,10 @@ export function useGrowthTracker() {
   }, [learners, memos, programConfig, reportPackage, scores]);
 
   const exportBackupJson = useCallback(
-    async (password: string, useEncryption: boolean): Promise<{ fileName: string; content: string }> => {
+    async (
+      password: string,
+      useEncryption: boolean,
+    ): Promise<{ fileName: string; content: string }> => {
       const snapshot = buildCurrentWorkspaceSnapshot();
       const dateStr = new Date().toISOString().slice(0, 10);
       if (useEncryption) {
@@ -401,7 +530,9 @@ export function useGrowthTracker() {
       setMemos(restored.memos ?? []);
       setReportPackage(restored.reportPackage ?? null);
       setSelectedLearnerId(restored.learners?.[0]?.id ?? null);
-      notify(`백업 파일에서 학습자 ${restored.learners.length}명과 지도 기록 ${restored.memos.length}건을 복원했습니다.`);
+      notify(
+        `백업 파일에서 학습자 ${restored.learners.length}명과 지도 기록 ${restored.memos.length}건을 복원했습니다.`,
+      );
     },
     [notify],
   );
@@ -415,15 +546,21 @@ export function useGrowthTracker() {
     memos,
     reportPackage,
     groupStats,
+    easyReadHandoff,
     selectedLearner,
     selectedLearnerId: selectedLearner?.id ?? null,
     setSelectedLearnerId,
     showRealNames,
     setShowRealNames,
+    reportPreset,
+    setReportPreset,
+    letterTone,
+    setLetterTone,
     apiKey,
     persistApiKey,
     setApiKey,
     isGenerating,
+    regeneratingCode,
     pipelineProgress,
     statusMessage,
     setStatusMessage,
@@ -433,12 +570,15 @@ export function useGrowthTracker() {
     updateLearner,
     deleteLearner,
     upsertDiagnosticScore,
+    batchUpsertScores,
     addWeeklyMemo,
+    batchAddMemos,
     deleteWeeklyMemo,
     updateOfficialReport,
     updateParentLetter,
     generateWithGemini,
     generateOfflineDraft,
+    regenerateLetterForLearner,
     loadSampleData,
     resetWorkspace,
     exportBackupJson,
