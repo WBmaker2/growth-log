@@ -1,16 +1,25 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  CheckCircle2,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   GitMerge,
   KeyRound,
+  Loader2,
   Lock,
   ShieldCheck,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { triggerTextDownload } from '../services/export/growthHwpxBuilder';
+import {
+  GEMINI_API_KEY_URL,
+  testGeminiApiKey,
+} from '../services/gemini/geminiClient';
 import { isEncryptedBackupEnvelope } from '../services/privacy/encryptedBackup';
 import type {
   DiagnosticDomain,
@@ -344,14 +353,48 @@ export function SettingsDialog({
   const [localPersist, setLocalPersist] = useState(persistApiKey);
   const [showKey, setShowKey] = useState(false);
   const [cfg, setCfg] = useState<ProgramConfig>(programConfig);
+  const [testState, setTestState] = useState<
+    | { status: 'idle' }
+    | { status: 'testing' }
+    | { status: 'success'; message: string; replyPreview?: string }
+    | { status: 'error'; message: string }
+  >({ status: 'idle' });
+  const testRequestIdRef = useRef(0);
 
   useEffect(() => {
     if (open) {
       setLocalKey(apiKey);
       setLocalPersist(persistApiKey);
       setCfg(programConfig);
+      testRequestIdRef.current += 1;
+      setTestState({ status: 'idle' });
     }
   }, [open, apiKey, persistApiKey, programConfig]);
+
+  const handleKeyChange = (nextKey: string) => {
+    setLocalKey(nextKey);
+    testRequestIdRef.current += 1;
+    setTestState({ status: 'idle' });
+  };
+
+  const handleTestApiKey = async () => {
+    const reqId = ++testRequestIdRef.current;
+    setTestState({ status: 'testing' });
+    const result = await testGeminiApiKey(localKey);
+    if (testRequestIdRef.current !== reqId) return;
+    if (result.ok) {
+      setTestState({
+        status: 'success',
+        message: result.message,
+        replyPreview: result.replyPreview,
+      });
+    } else {
+      setTestState({
+        status: 'error',
+        message: result.message,
+      });
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -393,10 +436,21 @@ export function SettingsDialog({
               Google AI Studio API 키 (BYOK)
             </legend>
             <div className="mt-2">
-              <label htmlFor="gemini-api-key" className="block text-sm font-medium text-[#17211D]">
-                Gemini API Key
-              </label>
-              <div className="mt-1 flex gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="gemini-api-key" className="block text-sm font-medium text-[#17211D]">
+                  Gemini API Key
+                </label>
+                <a
+                  href={GEMINI_API_KEY_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-semibold text-[#0F766E] underline decoration-[#0F766E]/40 underline-offset-2 transition-colors hover:bg-teal-50 hover:text-[#0B5A54]"
+                >
+                  Google AI Studio에서 API 키 발급받기
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-2">
                 <input
                   id="gemini-api-key"
                   name="apiKey"
@@ -405,8 +459,8 @@ export function SettingsDialog({
                   spellCheck={false}
                   placeholder="AIzaSy..."
                   value={localKey}
-                  onChange={(e) => setLocalKey(e.target.value)}
-                  className="min-h-11 flex-1 rounded-lg border border-[#C6D4CD] bg-white px-3 py-2 text-base text-[#17211D]"
+                  onChange={(e) => handleKeyChange(e.target.value)}
+                  className="min-h-11 min-w-0 flex-1 rounded-lg border border-[#C6D4CD] bg-white px-3 py-2 text-base text-[#17211D]"
                 />
                 <button
                   type="button"
@@ -417,6 +471,54 @@ export function SettingsDialog({
                 >
                   {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
+                <button
+                  type="button"
+                  onClick={handleTestApiKey}
+                  disabled={!localKey.trim() || testState.status === 'testing'}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#0F766E] bg-white px-3.5 py-2 text-sm font-semibold text-[#0F766E] transition-colors hover:bg-teal-50 disabled:cursor-not-allowed disabled:border-[#C6D4CD] disabled:text-[#8A9A93] disabled:hover:bg-white"
+                >
+                  {testState.status === 'testing' ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      테스트 중...
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="h-4 w-4" aria-hidden="true" />
+                      연결 테스트
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="mt-1.5 text-xs text-[#54655E]">
+                API 키를 발급받아 붙여넣은 뒤 <strong className="font-semibold text-[#17211D]">연결 테스트</strong>로 정상 작동 여부를 바로 확인할 수 있습니다.
+              </p>
+              <div aria-live="polite" className="mt-2">
+                {testState.status === 'success' && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+                  >
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold">{testState.message}</p>
+                      {testState.replyPreview && (
+                        <p className="mt-0.5 text-[11px] text-emerald-800/90">
+                          테스트 응답: <code className="rounded bg-white/80 px-1 py-0.5">{testState.replyPreview}</code>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {testState.status === 'error' && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                    <p className="font-medium leading-relaxed">{testState.message}</p>
+                  </div>
+                )}
               </div>
               <div className="mt-2.5 flex items-center gap-2">
                 <input
